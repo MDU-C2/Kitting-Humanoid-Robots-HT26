@@ -54,7 +54,7 @@ docker run --rm --entrypoint /usr/src/tensorrt/bin/trtexec karis/isaac_fp:3.2-tr
 ```
 
 On the Eskilstuna PC the image is copied from the laptop instead (20 GB, no build there):
-`Perception_on_PC_Zenoh.md`, A4.
+`docker save karis/isaac_fp:3.2-trt10.13 | gzip -1 | ssh xrs01@172.17.10.215 docker load` (from WSL, ~25 min over the VPN).
 
 ## 2. Switch to it (once per computer)
 

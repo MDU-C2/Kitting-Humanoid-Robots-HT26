@@ -42,3 +42,6 @@ local_data/models/*
 docker/.env.*
 !docker/.env.example
 experiments/*
+
+
+docs/*.pdf
