@@ -1,0 +1,42 @@
+// Robot-side Zenoh bridge on the motion laptop (Västerås). Connects over the MITC VPN to the
+// existing bridge on the Eskilstuna PC (~/zenoh_ws/zenoh_eskilstuna.json5, port 7447) and takes over
+// the job of start_zenoh.ps1 on Gustav's laptop (.171). Run ONE robot-side bridge at a time.
+// Started by start_zenoh.sh; zenoh-bridge-ros2dds v1.10.2 (must match the PC).
+// How to run it: docs/instructions/Perception_on_PC_Zenoh.md.
+{
+  mode: "client",
+  connect: { endpoints: ["tcp/172.17.10.215:7447"] },
+  scouting: {
+    multicast: { enabled: false },
+    gossip: { enabled: false }
+  },
+  plugins: {
+    ros2dds: {
+      nodename: "zenoh_bridge_motion",
+      domain: 0,
+      allow: {
+        // DDS publishers here -> the PC (camera, joints, TF for the perception there)
+        publishers: [
+          "/g1/head_camera/color/image_raw/compressed",
+          "/g1/head_camera/aligned_depth_to_color/image_raw/compressedDepth",
+          "/g1/head_camera/color/camera_info",
+          "/g1/joint_states",
+          "/tf",
+          "/tf_static"
+        ],
+        // DDS subscribers here <- the PC (part / tray / hole poses; the PC's xr bridge feedback)
+        subscribers: [
+          "/karis/object_poses_base",
+          "/karis/object_poses",
+          "/g1_xr_bridge/follow_joint_trajectory/_action/feedback",
+          "/g1_xr_bridge/follow_joint_trajectory/_action/status"
+        ],
+        service_servers: [
+          "/g1_xr_bridge/follow_joint_trajectory/_action/send_goal",
+          "/g1_xr_bridge/follow_joint_trajectory/_action/cancel_goal",
+          "/g1_xr_bridge/follow_joint_trajectory/_action/get_result"
+        ]
+      }
+    }
+  }
+}

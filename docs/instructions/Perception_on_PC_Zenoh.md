@@ -1,221 +1,134 @@
 # Perception on the Eskilstuna PC (RTX 5090) over the Zenoh bridge
 
-Runs the perception and the Isaac FoundationPose helper on the PC in Eskilstuna instead of the
-laptop. The robot's camera and TF reach the PC over the existing Zenoh bridge (see
-`~/G1_ZENOH_STREAMING_GUIDE.md` on the PC):
+The perception and the Isaac FoundationPose helper run on the PC in Eskilstuna. The motion laptop in
+Västerås runs the **robot-side Zenoh bridge** over the MITC VPN: the robot's camera, TF and joint
+states go to the PC, and the PC's part / tray / hole poses come back to the motion laptop (and
+MoveIt on it). Nobody else's laptop needs to be on.
 
 ```
-robot (Västerås) --> Windows laptop on the robot WiFi (start_zenoh.ps1) --VPN--> PC: zenoh bridge --> ROS 2 domain 0 on the PC
+robot (.213) ──DDS, robot WiFi──> motion laptop (.181) ══ VPN, Zenoh ══> PC bridge (tcp 7447) ──> perception on the PC
+  camera, TF, joints                zenoh-bridge-ros2dds       <══ /karis/object_poses(_base) ══
+                                    MoveIt on this laptop gets the poses locally
 ```
 
-- **Part A** (once): get everything onto the PC.
-- **Part B** (every time): start the camera path, the helper and the perception.
+Every time: start the camera path (steps 1–4), then the helper and the perception in **fresh
+containers**, each in its own tmux session on the PC (step 5: one script, or by hand), then check
+in Västerås (step 6). Recreating the containers every time stops anything left over from an earlier
+start; two helpers or two perceptions at once make every pose ~1 s slow.
 
 | What you check | Where |
 |---|---|
-| The camera arrives on the PC | `ros2 topic hz /g1/head_camera/color/camera_info` ≈ 15 Hz on the PC |
-| The Isaac helper runs on the 5090 | `Isaac ROS FoundationPose bridge for [...]`, `Node was started` per node, no `Unsupported SM` |
-| The parts get a 6D pose | `/karis/object_poses`: `mode: track`, `fit_iou` about 0.5-0.8 |
+| The camera arrives on the PC | `ros2 topic hz /g1/head_camera/color/camera_info` ≈ 15 Hz on the PC (step 4) |
+| One helper and one perception run | `bash docker/pc_perception.sh status`: `isaac launch: 1   fp_bridge: 1   perception launch: 1` (step 5) |
+| The parts get a 6D pose | the browser <http://172.17.10.215:8081/>, or `/karis/object_poses`: `mode: track`, `fit_iou` about 0.5-0.8 (step 5) |
+| The poses arrive in Västerås | `ros2 topic hz /karis/object_poses_base` on the motion laptop (step 6) |
 
 Good to know:
+- **One robot-side bridge at a time**: the motion laptop's, or `start_zenoh.ps1` on Gustav's laptop
+  (`.171`), never both (the PC gets every camera frame twice, Västerås every pose twice).
+- **One perception at a time**: while the PC's runs, the laptop's (`Perception_startup.md`) must be
+  off, or Västerås gets two sets of poses with different part numbers.
+- **One camera program on the robot**: `start_cam_both.sh`, not also `start_head_camera.sh`. It sends
+  to the computers in its peer list (`.184`, `.171` and the motion laptop `.181`).
 - The RTX 5090 (Blackwell) needs the Isaac image with TensorRT 10.13,
-  `karis/isaac_fp:3.2-trt10.13` (the default in `docker/compose.yaml`). It is built on the laptop
-  (`Isaac_TensorRT10_Blackwell.md`, step 1) and copied to the PC (A4).
-- The bridge forwards only the camera, `/tf`, `/tf_static`, `/g1/joint_states` to the PC (and the
-  arm action back). **`/karis/...` stays on the PC**: whatever uses the poses must run on the PC too.
-- The robot's `start_cam_both.sh` serves **both** the laptop (`.184`) and the Zenoh bridge
-  (`.171`) at once, so the same robot start works for `Perception_startup.md` and for this page.
-  Only one camera program can run on the robot: do not start `start_head_camera.sh` next to it.
-- The PC is shared: do not stop or remove other people's containers, images or tmux sessions.
+  `karis/isaac_fp:3.2-trt10.13` (the default in `docker/compose.yaml`); see
+  `Isaac_TensorRT10_Blackwell.md`.
+- The tray pose uses `local_data/tray_layout.yaml` (made from the tray CAD); the PC has its own copy
+  in `~/perception_pipeline/local_data/`.
+- The PC is shared: do not stop or remove other people's containers, images or tmux sessions. The
+  commands below only touch `karis_perception`, `karis_isaac_fp` and the tmux sessions
+  `karis_isaac` / `karis_perception`.
 
 ## Terminals
 
-| Terminal | Where | Prompt when ready |
+Everything is done from the **motion laptop**: it is on the robot WiFi (for the robot) and has the
+VPN (for the PC). Each terminal is a **new terminal window (or tab) on the motion laptop**. The PC
+terminals can also be opened from any other computer with the VPN.
+
+| Terminal | How to open it | Prompt when ready |
 |---|---|---|
-| **WSL** | the laptop | `$USER@LAPTOP-PQVFOCEA:~/Kitting-Humanoid-Robots-HT26$` |
-| **Zenoh-Win** | PowerShell on the Windows laptop in Västerås (robot WiFi + VPN) | `PS C:\...\zenoh>` |
-| **Robot** | ssh to the G1 | `unitree@ubuntu:~$` |
-| **PC** | ssh to the PC | `xrs01@XRS01-PC01:~$` |
-| **Isaac** | the Isaac container on the PC | `root@XRS01-PC01:.../ros2_ws#` |
-| **Perception** | the perception container on the PC | `root@XRS01-PC01:.../local_data#` |
-| **Check** | a second perception terminal on the PC | `root@XRS01-PC01:.../local_data#` |
+| **Laptop** | a new terminal | `marc@Marc ~ →` |
+| **Eskilstuna PC** | a new terminal, then `ssh xrs01@172.17.10.215` | `xrs01@XRS01-PC01:~$` |
+| **Robot** | a new terminal, then `ssh unitree@192.168.123.213` | `unitree@ubuntu:~$` |
+| **Isaac** | tmux session `karis_isaac` on the PC (step 5): `tmux attach -t karis_isaac` | `root@XRS01-PC01:.../ros2_ws#` |
+| **Perception** | tmux session `karis_perception` on the PC (step 5): `tmux attach -t karis_perception` | `root@XRS01-PC01:.../local_data#` |
+| **Laptop check** | a new terminal on the motion laptop (step 6) | `marc@Marc ~ →` |
+
+The bridge, the camera, the helper and the perception all run in **tmux sessions**, so they keep
+running when you close a terminal or lose the VPN. tmux in one line: `tmux new -s NAME` opens a
+session, **Ctrl+B then D** leaves it running (you are back at the terminal's prompt),
+`tmux attach -t NAME` goes back, `tmux ls` lists them.
 
 ## Addresses
 
 | | |
 |---|---|
 | PC (Eskilstuna, over VPN) | `172.17.10.215`, user `xrs01`, repo `~/perception_pipeline` (branch `perception-pipeline`) |
-| Robot | `192.168.123.164` (eth0), `192.168.123.213` (wlan0) |
-| Zenoh on the PC | `tcp/172.17.10.215:7447` |
+| Zenoh on the PC | `tcp/172.17.10.215:7447` (tmux session `zenoh_eskilstuna`, `~/zenoh_ws/zenoh_eskilstuna.json5`) |
+| Motion laptop | `192.168.123.181` (robot WiFi, `wlp0s20f3`), `192.168.123.222` (robot cable), `172.16.50.x` (VPN) |
+| Motion laptop's bridge | `~/zenoh/`: `start_zenoh.sh`, `zenoh_motion.json5` (from [`zenoh/motion_laptop/`](../../zenoh/motion_laptop/)) and the `zenoh-bridge-ros2dds` v1.10.2 binary (same version as the PC) |
+| Robot | `192.168.123.213` (wlan0), `192.168.123.164` (eth0) |
 
 ---
 
-# Part A: setup (once)
+# Start
 
-## A1. WSL: ssh to the PC
+## 1. Laptop terminal: Zenoh-Bridge (Motion PC)
 
-In WSL, `172.17.x.x` goes to Docker's own `docker0` network ("No route to host"). Route only the
-PC through the VPN interface (the one with `172.16.50.x`):
+1. Connect the motion laptop to the robot WiFi and connect the **MITC VPN** (Plasma network applet
+   in the taskbar).
+2. Make sure `start_zenoh.ps1` on Gustav's laptop is **not** running.
 
+3.  In a Terminal on the motion laptop:
 ```bash
-ip -br addr | grep 172.16.50                                  # the VPN interface, e.g. eth2
-sudo ip route add 172.17.10.215/32 dev eth2                   # until the next WSL restart
-ssh.exe xrs01@172.17.10.215                                       # → PC terminal
+tmux ls | grep zenoh               # "zenoh: ..." = the bridge already runs: go to step 2
+tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'
 ```
 
-For a plain terminal `ssh.exe xrs01@172.17.10.215` (Windows' ssh) also works, but not for
-copying data (A4): it stalls on large data streams.
+It must print `Zenoh bridge: robot WiFi 192.168.123.181 (peer 192.168.123.213) <-> Eskilstuna PC ...`
+and **no** `WARNING: ... does not go through the VPN`. Then **Ctrl+B, D**: the bridge keeps running
+in the tmux session `zenoh`.
 
-## A2. PC terminal: the repo and its settings
+(Instead of the motion laptop, Gustav's Windows laptop can be the robot-side bridge: PowerShell,
+`cd C:\Users\gusta\zenoh`, `.\start_zenoh.ps1`. Never both.)
 
-```bash
-cd ~/perception_pipeline 2>/dev/null || git clone -b perception-pipeline https://github.com/MDU-C2/Kitting-Humanoid-Robots-HT26.git ~/perception_pipeline
-cd ~/perception_pipeline && git pull --no-rebase
-bash docker/setup_env.sh                                       # writes docker/.env (paths, domain 0)
-grep -E '^(KARIS_REPO|KARIS_DIR|ROS_DOMAIN_ID|KARIS_NET_IF|ISAAC_IMAGE)=' docker/.env
-```
+## 2. PC terminal: the PC's Zenoh bridge (Motion PC. Can skip, usually always on)
 
-`ISAAC_IMAGE` must be missing or `karis/isaac_fp:3.2-trt10.13` (the default). `KARIS_NET_IF` must be empty on the PC: it is not on the robot network, the camera comes from the
-Zenoh bridge on the PC itself.
-
-## A3. PC terminal: disk space
+Open a new terminal on the motion laptop and log in to the PC:
 
 ```bash
-df -h / | tail -1                     # Avail: need about 60 GB for the Isaac image
-docker images                         # karis/perception:humble there? (A5)
-docker system df                      # Build Cache: RECLAIMABLE
+ssh xrs01@172.17.10.215
+tmux ls                            # "zenoh_eskilstuna: ..." in the list = the PC's bridge runs: go to step 3
 ```
 
-If there is not enough room, free it only with the PC owner's OK:
-
-```bash
-docker builder prune -f               # unused Docker build cache
-pip cache purge; conda clean -a -y    # pip/conda download caches
-```
-
-Never `docker system prune -a` / `docker image prune -a` (deletes other people's images), and never
-`~/.cache/huggingface/token` or `~/.cache/huggingface/lerobot/` (login and recorded datasets).
-Other caches (`~/.cache/huggingface/hub/models--...`, `~/.cache/ov`) are downloaded or rebuilt
-again when needed: ask whoever uses them first.
-
-## A4. WSL: copy the Isaac image to the PC
-
-The image must exist on the laptop (`Isaac_TensorRT10_Blackwell.md`, step 1). It is streamed
-straight into Docker on the PC, no file on the PC's disk: 20 GB over the VPN, about 25 min at
-15 MB/s. Needs the route from A1 (Linux `ssh`, not `ssh.exe`):
-
-```bash
-docker save karis/isaac_fp:3.2-trt10.13 | gzip -1 | ssh xrs01@172.17.10.215 docker load
-```
-
-Password once, then no output until `Loaded image: karis/isaac_fp:3.2-trt10.13`. Keep the laptop
-awake. If the VPN drops (`Broken pipe`, `unexpected EOF`), run it again. The camera stream shares
-the link: expect fewer frames/s meanwhile.
-
-Check in the **PC** terminal: `docker images karis/isaac_fp` → `3.2-trt10.13`.
-
-## A5. The perception image and the detector models
-
-**PC** terminal: is `karis/perception:humble` there (A3)? If not, build it (30-60 min):
-
-```bash
-cd ~/perception_pipeline && docker compose -f docker/compose.yaml build perception
-```
-
-**WSL**: copy the detector models (about 0.7 GB):
-
-```bash
-cd ~/Kitting-Humanoid-Robots-HT26/local_data/models
-scp rfdetr_seg_nano.pth rfdetr_seg_small.pth rfdetr_seg_medium.pth xrs01@172.17.10.215:perception_pipeline/local_data/models/
-```
-
-Use RF-DETR (`.pth`) on the PC: the perception image's own PyTorch is too old for the 5090, so YOLO
-`.pt` models do not run there; RF-DETR has its own, newer PyTorch.
-
-## A6. PC: containers, meshes and engines
-
-**PC** terminal:
-
-```bash
-cd ~/perception_pipeline
-mkdir -p docker/isaac_fp/models
-docker compose -f docker/compose.yaml up -d perception
-docker compose -f docker/compose.yaml --profile isaac up -d isaac_fp      # no compose.wsl.yaml on the PC
-docker ps --format '{{.Names}}  {{.Image}}'                               # karis_isaac_fp  karis/isaac_fp:3.2-trt10.13
-```
-
-**Perception** terminal (`docker compose -f docker/compose.yaml exec perception bash`):
-
-```bash
-bash $KARIS_WS/build.sh && source $KARIS_WS/karis_ros_env.sh
-ros2 run karis_perception make_isaac_meshes          # meshes for the Isaac helper → local_data/meshes_isaac/
-```
-
-**Isaac** terminal (`docker compose -f docker/compose.yaml exec isaac_fp bash`):
-
-```bash
-bash $KARIS_WS/build.sh && source $KARIS_WS/karis_ros_env.sh
-bash $KARIS_REPO/docker/isaac_fp/prepare_models.sh   # downloads the 2 ONNX files (~130 MB), builds 3 engines for the 5090
-ls /models/*.plan                                    # refine, refine_batch1, score
-```
-
-`prepare_models.sh` must print no `Unsupported SM`; if it does, the container runs the old image
-(see Troubleshooting). Use the repo's `prepare_models.sh`, not the older copy in `/opt/karis/`.
-
-After a `git pull` with code changes: `build.sh` again in both containers. After a change of
-`classes.yaml` or the meshes: `make_isaac_meshes` again.
-
----
-
-# Part B: run (every time)
-
-## B1. PC terminal: the Zenoh bridge
-
-```bash
-tmux ls                                                       # zenoh_eskilstuna: ... = it runs, go to B2
-```
-
-If `zenoh_eskilstuna` is missing, start only the bridge:
+If `zenoh_eskilstuna` is missing, start only the bridge (it keeps running in tmux):
 
 ```bash
 tmux new-session -d -s zenoh_eskilstuna "export ROS_DISTRO=humble; zenoh-bridge-ros2dds -c ~/zenoh_ws/zenoh_eskilstuna.json5; bash"
 ```
 
 (`~/start_g1_remote.sh` also starts it, but it also restarts the `g1_control` container and a web
-stream: not needed for the perception.)
+stream: not needed for the perception.) Leave it running when you stop: others use it.
 
-## B2. Zenoh-Win terminal: the robot side
+## 3. Robot terminal: the camera (Motion PC)
 
-On the Windows laptop in Västerås that has the Zenoh folder (in the guide `C:\Users\gusta\zenoh`),
-with the **VPN on** and the laptop on the robot WiFi. PowerShell, not WSL:
-
-```powershell
-cd C:\Users\gusta\zenoh
-.\start_zenoh.ps1
-```
-
-Leave it running.
-
-## B3. Robot terminal: the camera
+Open a new terminal on the motion laptop and log in to the robot:
 
 ```bash
 ssh unitree@192.168.123.213                    # the robot over WiFi (or .164 over its cable)
+tmux new -s cam 'bash ~/start_cam_both.sh'     # starts sending images to perception
 ```
 
-Password, then at the menu type `1` (Foxy). On the robot:
+It must print `Publishing 640x480 at 15 Hz ...` and every 10 s `15.0 frames/s`. Then **Ctrl+B, D**.
 
-```bash
-bash ~/start_cam_both.sh
-```
+`start_cam_both.sh` stops old camera/TF processes, sends over `wlan0` to the computers in its peer
+list (`/tmp/cyclonedds_wlan0.xml` in the script: `192.168.123.181` for the motion laptop must be in
+it), starts `/g1/joint_states` (tmux `g1_joints`) and runs `~/start_head_camera.sh ... --tf`
+(camera + robot model TF `pelvis`). With `--tf` it publishes the waist/torso TF; if the motion team's
+`robot_state_publisher` publishes the same frames, agree on one of them (two sources give
+`TF_OLD_DATA` warnings and mixed pelvis poses).
 
-`start_cam_both.sh` stops old camera/TF processes, sends to the laptop (`.184`) and the Windows
-Zenoh laptop (`.171`) over `wlan0`, starts `/g1/joint_states` (tmux `g1_joints`) and runs
-`~/start_head_camera.sh ... --tf` (camera + robot model TF `pelvis`, which the bridge forwards to
-the PC). It must print `Publishing 640x480 at 15 Hz ...` and every 10 s `15.0 frames/s`.
-Not while the motion team's robot model runs (two TF sources): see "Other way" in
-`Perception_startup.md`. Leave it running.
-
-## B4. PC terminal: does the camera arrive?
+## 4. PC terminal: does the camera arrive? (Eskilstuna PC. Not needed)
 
 ```bash
 docker run --rm --network host karis/perception:humble bash -c 'source /opt/ros/humble/setup.bash; export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=0; timeout 8 ros2 topic list | grep -E "g1|tf"; timeout 6 ros2 topic hz /g1/head_camera/color/camera_info 2>&1 | grep average'
@@ -223,65 +136,177 @@ docker run --rm --network host karis/perception:humble bash -c 'source /opt/ros/
 
 Must list the three `/g1/head_camera/...` topics, `/tf`, `/tf_static`, and `average rate: ~15`.
 
-## B5. Isaac terminal: the Isaac helper
+## 5. PC terminal: the Isaac helper and the perception (Eskilstuna PC)
 
-PC terminal:
+Open a new terminal (on the motion laptop or any computer with the VPN) and log in to the PC:
 
 ```bash
+ssh xrs01@172.17.10.215
 cd ~/perception_pipeline
-docker compose -f docker/compose.yaml --profile isaac up -d isaac_fp       # if not running (docker ps)
-docker compose -f docker/compose.yaml exec isaac_fp bash
+bash docker/pc_perception.sh
 ```
 
-Inside:
+[`docker/pc_perception.sh`](../../docker/pc_perception.sh) does everything of the manual way below
+in one go:
+1. recreates the two KARIS containers (stops any old helper / perception / browser view in them),
+2. starts the Isaac helper (the three part classes) in the tmux session `karis_isaac`,
+3. waits until the helper is up (max 3 min; if not, it prints the helper's last lines and stops),
+4. starts the perception (`rfdetr_seg_small.pth`, confidence 0.5, browser port 8081) in the tmux
+   session `karis_perception`,
+5. prints the status. It must end with:
+   ```
+   isaac launch: 1   fp_bridge: 1   perception launch: 1
+   ```
+
+The helper and the perception keep running in tmux when you close the terminal. Running the script
+again restarts both (fresh containers, never two helpers).
+
+| Command (in `~/perception_pipeline`) | What |
+|---|---|
+| `bash docker/pc_perception.sh` | start (or restart) |
+| `bash docker/pc_perception.sh status` | sessions, containers, exactly 1 helper / 1 perception? |
+| `bash docker/pc_perception.sh stop` | stop both, frees the GPU (`zenoh_eskilstuna` keeps running) |
+| `tmux attach -t karis_isaac` / `tmux attach -t karis_perception` | the logs (Ctrl+B, D to leave) |
+
+Other settings for one run, e.g. `CLASSES="Ratblock Chamfer" WEB_PORT=8082 bash docker/pc_perception.sh`
+(also `ISAAC_ARGS`, `MODEL`, `CONFIDENCE`, `PERCEPTION_ARGS`; the defaults are at the top of the
+script). Test without the robot, e.g. on the laptop:
+`CLASSES="Ratblock Chamfer" PERCEPTION_ARGS="player:=$PWD/local_data/videos/test_video.bag player_rate:=5" bash docker/pc_perception.sh`.
+
+### Or by hand (same result)
+
+Use either the script or these steps, not both at once (that would start a second helper).
+
+#### 5a. Fresh containers
+
+This stops everything left over in the two KARIS containers (an old helper, an old perception, a browser view still holding port 8081) and starts them new from their images:
+
+```bash
+ssh xrs01@172.17.10.215
+cd ~/perception_pipeline
+tmux kill-session -t karis_isaac 2>/dev/null; tmux kill-session -t karis_perception 2>/dev/null
+docker compose -f docker/compose.yaml --profile isaac up -d --force-recreate perception isaac_fp
+docker ps --format '{{.Names}}  {{.Status}}  {{.Image}}' | grep karis_
+```
+
+Both must say `Up … seconds`, the Isaac one with `karis/isaac_fp:3.2-trt10.13`. Other containers on
+the PC (e.g. `g1_curobo`) are not touched. Nothing needs building again: the builds, models and
+engines are outside the containers.
+
+#### 5b. Isaac terminal: the Isaac helper
+
+Still in the PC terminal: open the tmux session `karis_isaac` and go into the Isaac container:
+
+```bash
+tmux new -s karis_isaac
+cd ~/perception_pipeline && docker compose -f docker/compose.yaml exec isaac_fp bash
+```
+
+Inside the container (`root@XRS01-PC01:.../ros2_ws#`):
 
 ```bash
 source $KARIS_WS/karis_ros_env.sh
-ros2 launch karis_isaac_fp isaac_fp.launch.py refine_iterations:=5 max_depth:=2
+ros2 launch karis_isaac_fp isaac_fp.launch.py classes:="Ratblock Chamfer,Rund mutter,Ihalig bojd kvadrat" refine_iterations:=3 max_depth:=2
 ```
 
-All classes fit on the 5090: no `classes:=`, no `lean:=true`. Wait for
-`Isaac ROS FoundationPose bridge for ['Ihalig bojd kvadrat', 'Ratblock Chamfer', 'Rund mutter', 'bricka'] ...`
-and `Node was started` for each of the 8 nodes. Leave it running.
+Only the three part classes: the tray (`bricka`) gets its pose from its slots in the perception,
+not from FoundationPose, and leaving it out saves GPU memory. Wait for
+`Isaac ROS FoundationPose bridge for ['Ihalig bojd kvadrat', 'Ratblock Chamfer', 'Rund mutter'] ...`
+and `Node was started` for each of the 6 nodes, then **Ctrl+B, D**: the helper keeps running in
+`karis_isaac`, and you are back in the PC terminal (`xrs01@XRS01-PC01:~$`).
 
-## B6. Perception terminal: the perception
+#### 5c. Perception terminal: the perception
 
-PC terminal:
+Still in the PC terminal: open the tmux session `karis_perception` and go into the perception
+container:
 
 ```bash
-cd ~/perception_pipeline
-docker compose -f docker/compose.yaml up -d perception                    # if not running
-docker compose -f docker/compose.yaml exec perception bash
+tmux new -s karis_perception
+cd ~/perception_pipeline && docker compose -f docker/compose.yaml exec perception bash
 ```
 
-Inside (the first line says `CycloneDDS on none on 192.168.123.x found`: expected on the PC):
+Inside the container (`root@XRS01-PC01:.../local_data#`; the first line says
+`CycloneDDS on none on 192.168.123.x found`: expected on the PC):
 
 ```bash
 source $KARIS_WS/karis_ros_env.sh
 ros2 launch karis_bringup perception.launch.py model:=rfdetr_seg_small.pth confidence:=0.5 web_port:=8081
 ```
 
+It must print `tray 'bricka': slot layout .../tray_layout.yaml (13 slots, 8 two-hole places, ...)`.
+Then **Ctrl+B, D**: the perception keeps running in `karis_perception`, and you are back in the PC
+terminal.
+
+The first registration of each class takes ~50 s after the helper starts (CUDA code prepared for
+the 5090): a few `timeout after 10.0 s (register)` warnings and slow poses in the first minutes are
+expected. Afterwards a tracked part takes ~10-20 ms.
+
 No `show:=true` over ssh (no display on your screen). Instead, **watch it in a browser** on any
-computer on the VPN: **http://172.17.10.215:8081/** shows the annotated image (boxes, axes, poses),
-the detector's masks (class colour, class and confidence; updated on detection frames, every 5th
-frame: `redetect_every:=1` in the launch for every frame) and the raw camera. (Port 8080 is the PC's other web stream, `stream_live.py`.) The image is only
-drawn while a browser shows it. Anyone on the VPN who knows the address can watch.
+computer on the VPN: **http://172.17.10.215:8081/** shows the annotated image (boxes, axes, poses,
+the tray and its numbered holes), the detector's masks (updated on detection frames, every 5th
+frame) and the raw camera. (Port 8080 is the PC's other web stream, `stream_live.py`.) The image is
+only drawn while a browser shows it. Anyone on the VPN who knows the address can watch.
 
-## B7. Check terminal
+## 6. Laptop check terminal: do the poses arrive in Västerås?
 
-PC terminal: `docker compose -f docker/compose.yaml exec perception bash`, then:
+Open a new terminal on the motion laptop:
 
 ```bash
-ros2 topic hz /karis/object_poses                                            # Ctrl+C
-ros2 topic echo --no-daemon --once /karis/object_poses | grep -E "object_id|mode:|fit_iou|processing_ms"
-ros2 topic echo --no-daemon --once /karis/object_poses_base | grep -E "frame_id|object_id"   # pelvis, from the robot's TF
+ros2 node list | grep zenoh                                   # /zenoh_bridge_motion
+ros2 topic hz /karis/object_poses_base                        # the PC's rate; Ctrl+C to stop
+ros2 topic echo /karis/object_poses_base --field objects | grep -E "object_id|mode"
 ```
 
-## B8. Stop
+`ros2 topic echo` needs the `karis_interfaces` package built and sourced (it defines
+`ObjectPoseArray`); `ros2 topic hz` and `ros2 topic list` work without it.
 
-1. Ctrl+C in **Perception**, **Isaac** and **Robot**; Ctrl+C or close **Zenoh-Win** if nobody else uses the stream.
-2. Leave the PC's `zenoh_eskilstuna` tmux session running (others use it).
-3. Optional, PC terminal (frees the GPU for others): `docker compose -f docker/compose.yaml --profile isaac stop isaac_fp`.
+MoveIt on this laptop gets the same topics if its CycloneDDS peers include `127.0.0.1` or
+`192.168.123.181`, `ROS_DOMAIN_ID=0`, and `karis_interfaces` is built in its container.
+
+---
+
+# Look at it while it runs
+
+- **Browser** (any computer on the VPN): <http://172.17.10.215:8081/>.
+- **The helper or the perception**: a new terminal, `ssh xrs01@172.17.10.215`, then
+  `tmux attach -t karis_isaac` or `tmux attach -t karis_perception` (Ctrl+B, D to leave again).
+- **The motion laptop's bridge**: laptop terminal, `tmux attach -t zenoh`.
+- **The robot's camera**: robot terminal, `tmux attach -t cam`.
+
+# Stop
+
+Only stop what nobody else uses.
+
+1. **PC terminal** (`xrs01@XRS01-PC01:~$`, not inside a container): stop the helper and the
+   perception (frees the GPU for others):
+   ```bash
+   cd ~/perception_pipeline
+   bash docker/pc_perception.sh stop
+   ```
+   or by hand:
+   ```bash
+   tmux kill-session -t karis_perception 2>/dev/null; tmux kill-session -t karis_isaac 2>/dev/null
+   docker compose -f docker/compose.yaml --profile isaac stop perception isaac_fp
+   ```
+   Leave the PC's `zenoh_eskilstuna` tmux session running (others use it).
+2. **Laptop terminal**: `tmux kill-session -t zenoh` (the motion laptop's bridge).
+3. **Robot terminal**: `tmux kill-session -t cam` (the robot's camera).
+
+Then `exit` in the ssh terminals and close them. The next start is step 1 again (steps 1–4 are
+quick when everything still runs).
+
+---
+
+## What goes through the bridge
+
+| From → to | Topics |
+|---|---|
+| robot → PC | `/g1/head_camera/...` (colour, depth, camera_info), `/g1/joint_states`, `/tf`, `/tf_static` |
+| PC → motion laptop | `/karis/object_poses_base` (pelvis frame), `/karis/object_poses` (camera frame) |
+| both ways | the `/g1_xr_bridge/follow_joint_trajectory` action (as in Gustav's setup) |
+
+Not through: the `/karis/get_objects` service (the PC bridge's config has no `service_servers` line for it)
+and the `karis/*` TF frames (`/tf` only goes robot → PC; both ways would loop).
 
 ## Messages you can ignore
 
@@ -292,25 +317,52 @@ ros2 topic echo --no-daemon --once /karis/object_poses_base | grep -E "frame_id|
 | `TRT WARNING: The logger passed into createInferRuntime differs ...` | Several TensorRT engines in one process share one logger. |
 | GXF `Using unregistered parameter` / `'min_size' ... deprecated` | From NVIDIA's graph files. |
 | `sm_120 is not compatible with the current PyTorch installation` | The perception image's own PyTorch; RF-DETR uses its own, newer one. Only YOLO `.pt` is affected. |
-| In the first ~minute after starting the helper: `timeout after 10.0 s (register)` a few times, then `Isaac output stamped -50000 ms ... dropped` | The first registration takes ~50 s (CUDA code prepared for the 5090 once per helper start). Afterwards a registration takes ~0.2 s. |
+| In the first minutes after starting the helper: `timeout after 10.0 s (register)` a few times, then `Isaac output stamped -50000 ms ... dropped` | The first registration of each class takes ~50 s (CUDA code prepared for the 5090 once per helper start). Afterwards a registration takes ~0.2 s. |
+| `TF_OLD_DATA ignoring data from the past for frame waist_yaw_link ...` (many) | Two programs publish the robot's waist/torso TF with different clocks (the robot's `g1_tf` and the motion team's `robot_state_publisher`): agree on one of them (step 3). |
 
 ## Troubleshooting
 
+**Network and bridge (motion laptop)**
+
 | Problem | Fix |
 |---|---|
-| `ssh: connect to host 172.17.10.215 ... No route to host` from WSL | A1: the route, or `ssh.exe`. |
-| A4 sends nothing (stuck at 0 MB) | Waiting for the password, or `ssh.exe` was used: Linux `ssh` with the route from A1. |
-| `docker load` stops / `unexpected EOF` | The VPN dropped during the copy: run A4 again. |
-| `no space left on device` on the PC | A3: free more space first. |
-| `Unsupported SM: 0xc00` in the Isaac terminal | The old image: remove an `ISAAC_IMAGE=karis/isaac_fp:3.2` line from `docker/.env` (or `git pull` for the new default), then `docker compose -f docker/compose.yaml --profile isaac up -d --force-recreate isaac_fp`. |
-| Helper: `deserialize` / `engine ... incompatible` | Engines from another TensorRT version or GPU in `/models`: `rm /models/*.plan`, run `prepare_models.sh` again. |
-| B4 shows no `/g1/...` topics | Check backwards: `tmux ls` on the PC (bridge), `start_zenoh.ps1` on the Windows laptop (VPN on?), `start_cam_both.sh` on the robot. |
+| `start_zenoh.sh`: "no address 192.168.123.181" | The robot WiFi is not connected. |
+| Warning "does not go through the VPN" | Connect the VPN; `ip route get 172.17.10.215` must show `src 172.16.50.x`. |
+| `ip route get 192.168.123.213` says `dev enx…` | The WiFi's host routes are missing, so the cable takes the robot's traffic: reconnect the robot WiFi (its NetworkManager profile has the `/32` routes). |
+| `tmux ls` has no `zenoh`, or the session shows `[exited]` | The bridge stopped: start it again (step 1) and read its last lines. |
+| Zenoh `ERROR ... timestamp ...` in a bridge log | The motion laptop's and the PC's clocks differ: turn on time sync (NTP) on both. |
+| Every message twice | Gustav's `start_zenoh.ps1` runs as well: stop one of them. |
+
+**Camera (robot → PC)**
+
+| Problem | Fix |
+|---|---|
+| Step 4 shows no `/g1/...` topics | Check backwards: `tmux ls` on the PC (`zenoh_eskilstuna`, step 2), the motion laptop's bridge (step 1, VPN on?), the robot's `cam` session (step 3) and `192.168.123.181` in its peer list. |
 | Topics listed but no rate | The robot script runs but sends nothing: robot terminal for errors; `Device or resource busy` → another camera program runs (`start_head_camera.sh`, `teleimager.service`). |
-| `could not connect to display :0` → `process has died` | `show:=true` over ssh: there is no screen. Start without `show:=true`, with `web_port:=8081`, and use the browser. |
-| Browser: `http://172.17.10.215:8081/` does not load | Perception started without `web_port:=8081`? VPN on? `curl -s localhost:8081/status` on the PC works but not from outside → the PC's firewall blocks 8081 (ask the PC owner: `sudo ufw allow 8081/tcp`). |
-| Browser: page loads, image stays black / "no image yet" | The perception gets no camera (B4) or has not processed a frame yet. `http://172.17.10.215:8081/status` shows frames/s per topic. |
-| `/karis/fp/estimate_pose is not available` in the perception | The Isaac helper (B5) is not running yet; without it the perception publishes nothing. |
-| `unknown class '...'` | The helper was started with `classes:=` without that class. |
-| `ros2 topic echo` fails with `!rclpy.ok()` | `ros2 daemon stop`, or use `--no-daemon`. |
 | Poses arrive slowly / gaps | The camera crosses WiFi + VPN; large transfers on the same link slow it down. |
-| Nobody in Västerås sees `/karis/...` | Expected: the bridge's allow list only forwards the camera, TF and joints. Adding topics is a change in the bridge config (`~/zenoh_ws/zenoh_eskilstuna.json5`): ask its owner. |
+
+**Helper and perception (PC)**
+
+| Problem | Fix |
+|---|---|
+| `Unsupported SM: 0xc00` in the Isaac terminal | The old image: remove an `ISAAC_IMAGE=karis/isaac_fp:3.2` line from `docker/.env` (or `git pull` for the new default), then step 5 again. |
+| Helper: `deserialize` / `engine ... incompatible` | Engines from another TensorRT version or GPU in `/models`: `rm /models/*.plan`, run `prepare_models.sh` again. |
+| `/karis/fp/estimate_pose is not available` in the perception | The Isaac helper (step 5) is not running yet; without it the perception publishes nothing. |
+| Every pose takes ~1 s or more, GPU-Util ~0 % in `nvidia-smi` | Two Isaac helpers (or two perceptions) run, one of them broken: `bash docker/pc_perception.sh status` shows more than one. Run `bash docker/pc_perception.sh` again (fresh containers, one of each). |
+| Helper: `OutOfMemory` / `Requested amount of GPU memory ... could not be allocated` | Another helper still holds the GPU memory (start again with step 5: fresh containers), or other people's programs use it (`nvidia-smi`). Start only the three part classes (the script's default). |
+| `Error response from daemon: ... is not running` on `exec` | The container was stopped: step 5 again. |
+| `pc_perception.sh`: "The helper did not report ready" | Read the lines it prints, or `tmux attach -t karis_isaac`: TensorRT engine or GPU memory errors (rows above). |
+| `unknown class '...'` | The helper was started with `classes:=` (or `CLASSES=`) without that class. |
+| `could not connect to display :0` → `process has died` | `show:=true` over ssh: there is no screen. Start without `show:=true`, with `web_port:=8081`, and use the browser. |
+| `ros2 topic echo` fails with `!rclpy.ok()` | `ros2 daemon stop`, or use `--no-daemon`. |
+| Browser: `http://172.17.10.215:8081/` does not load | Perception started without `web_port:=8081`? VPN on? `curl -s localhost:8081/status` on the PC works but not from outside → the PC's firewall blocks 8081 (ask the PC owner: `sudo ufw allow 8081/tcp`). |
+| Browser: page loads, image stays black / "no image yet" | The perception gets no camera (step 4) or has not processed a frame yet. `http://172.17.10.215:8081/status` shows frames/s per topic. |
+
+**Poses in Västerås**
+
+| Problem | Fix |
+|---|---|
+| Bridge runs, no `/karis/...` topics on the motion laptop | Perception running on the PC (step 5, `status`)? `tmux ls` on the PC shows `zenoh_eskilstuna`? |
+| `The message type 'karis_interfaces/...' is invalid` | `karis_interfaces` is not built / sourced on this laptop: use `ros2 topic hz`, or build it. |
+| MoveIt doesn't see the poses | Its CycloneDDS peers include `127.0.0.1` or `192.168.123.181`, `ROS_DOMAIN_ID=0`, and `karis_interfaces` is built. |
+| Västerås gets two sets of poses (different part numbers) | The laptop's perception runs too: stop it. Or two robot-side bridges run (step 1). |
