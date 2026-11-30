@@ -36,6 +36,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -57,6 +58,11 @@ from sensor_msgs.msg import JointState
 from tf2_ros import Buffer, TransformListener
 from rclpy.time import Time
 from visualization_msgs.msg import Marker
+
+# KARIS_MOTION_STAGES_V1: per-stage error logging lives next to this file.
+# Copy karis_motion_stages.py together with this planner (e.g. to /tmp).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import karis_motion_stages as stages  # noqa: E402
 
 TOPIC = '/karis/object_poses_base'
 ARM_PARTS = (
@@ -130,6 +136,11 @@ class StoredPlan:
     object_reference: object
     wrist_quaternion: tuple
     object_yaw_offset_deg: float = 0.0
+    # KARIS_MOTION_STAGES_V1
+    ik_joints: dict = None        # IK solution the joint goal was built from
+    ik_xyz: tuple = None          # IK target (= approach_xyz - bias compensation)
+    benchmark: bool = False       # fixed target: no KARIS object checks / accuracy CSV
+    repeat: int = 0
 
 
 def future_result(node, future, timeout, label):
@@ -410,8 +421,18 @@ class ObjectPlanner:
                  left_palm_axis='minus-y', allow_left_execution=True,
                  srdf_path=None, max_step_attempts=3,
                  follow_object_yaw=True, yaw_period_deg=90.0, yaw_reference_deg=0.0,
-                 rotate_offset_with_yaw=True):
+                 rotate_offset_with_yaw=True, goal_joint_tolerance=0.01,
+                 bias_comp_mm=(0.0, 0.0, 0.0), stage_log=stages.DEFAULT_STAGE_CSV,
+                 action_stage_log=stages.DEFAULT_ACTION_STAGE_LOG, run_label='karis',
+                 require_objects=True):
         rclpy.init()
+        # KARIS_MOTION_STAGES_V1 (defaults reproduce the previous behaviour).
+        self.goal_joint_tolerance = float(goal_joint_tolerance)
+        self.bias_comp_mm = tuple(float(v) for v in bias_comp_mm)
+        self.stage_recorder = stages.StageRecorder(stage_log) if stage_log else None
+        self.action_stage_log = action_stage_log
+        self.run_label = run_label
+        self.stage_fk = None  # /compute_fk client, created on first use
         self.node = Node('karis_object_review_execute')
         self.arm = arm
         self.left_palm_axis = left_palm_axis
@@ -462,7 +483,9 @@ class ObjectPlanner:
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
         # Discover the custom object message type *after* DDS graph discovery.
-        self.discover_object_type()
+        # The fixed-target benchmark does not use KARIS objects.
+        if require_objects:
+            self.discover_object_type()
 
     def discover_object_type(self):
         print(f'Waiting for {TOPIC} ROS 2 discovery ...', flush=True)
@@ -742,7 +765,9 @@ class ObjectPlanner:
                   f'yaw={total_yaw:+.1f}deg (object {base_yaw:+.1f} + search {yaw:+.0f}) '
                   f'offset=({off_x:+.3f},{off_y:+.3f})m ',
                   end='', flush=True)
-            code, values = self.compute_ik(client, wrist_xyz, quat, measured)
+            # --bias-comp-mm: aim IK at desired - bias; wrist_xyz stays the desired pose.
+            ik_xyz = stages.ik_target_xyz(wrist_xyz, self.bias_comp_mm)
+            code, values = self.compute_ik(client, ik_xyz, quat, measured)
             print(f'-> code={code}', flush=True)
             if code == 1:
                 return values, wrist_xyz, backoff, height, total_yaw
@@ -802,6 +827,41 @@ class ObjectPlanner:
         print('NOTE: If backoff/height/yaw differ from the preferred values, verify '
               'the actual hand is correctly over the object in RViz.')
 
+        response = self.plan_joint_goal(joint_goal, f'karis_manual_{obj_id}')
+        traj = response.planned_trajectory.joint_trajectory
+
+        # Keep the two goal poses in memory while the operator reviews the plan.
+        # No CSV/SVG writes occur during planning, re-planning, or discarding.
+        # 'yaw' is the TOTAL hand yaw (object yaw offset + IK search yaw).
+        wrist_quat = self.wrist_orientation(yaw)
+
+        self.plan = StoredPlan(
+            object_id=obj_id, xyz=xyz, approach_xyz=approach,
+            made_at=time.monotonic(), trajectory=response.planned_trajectory,
+            trajectory_start=response.trajectory_start, joint_names=tuple(traj.joint_names),
+            chosen_backoff=backoff, chosen_height=height,
+            chosen_side_offset=self.side_offset, chosen_yaw_deg=yaw,
+            object_reference=obj, wrist_quaternion=wrist_quat,
+            object_yaw_offset_deg=object_yaw_offset,
+            ik_joints={j: float(joint_goal[j]) for j in self.joints},
+            ik_xyz=stages.ik_target_xyz(approach, self.bias_comp_mm))
+        self.publish_plan()
+        self.publish_markers()
+        print(f'\nPLAN READY: {len(traj.points)} points; '+
+              f'RViz: /display_planned_path (pre-grasp only).')
+        print(f'Inspect actual palm direction and clearances. '
+              f'Plan expires after {self.max_plan_age:.0f}s.')
+        print('If the object moves, the reviewed trajectory does NOT chase it. Replan for a new target.')
+        print('Object, desired wrist, measured wrist and errors logged ONLY after successful execution.')
+        print('REVIEW IN RViz: type execute to explicitly APPROVE physical movement (no second prompt), '
+              'or discard to reject it. The chosen plan is never executed automatically.')
+
+    def plan_joint_goal(self, joint_goal, constraint_name):
+        """Plan-only MoveIt request to the IK joints, +-goal_joint_tolerance per joint.
+
+        KARIS_MOTION_STAGES_V1: the tolerance was a fixed 0.01rad, which alone
+        gives several mm of wrist error; --goal-joint-tolerance makes it a flag.
+        """
         action = ActionClient(self.node, MoveGroup, '/move_action')
         if not action.wait_for_server(timeout_sec=8.0):
             raise RuntimeError('MoveIt /move_action server unavailable')
@@ -813,13 +873,13 @@ class ObjectPlanner:
         goal.request.max_acceleration_scaling_factor = self.acceleration_scaling
         goal.request.start_state.is_diff = True
         constraint = Constraints()
-        constraint.name = f'karis_manual_{obj_id}'
+        constraint.name = constraint_name
         for joint in self.joints:
             part = JointConstraint()
             part.joint_name = joint
             part.position = float(joint_goal[joint])
-            part.tolerance_above = 0.01
-            part.tolerance_below = 0.01
+            part.tolerance_above = self.goal_joint_tolerance
+            part.tolerance_below = self.goal_joint_tolerance
             part.weight = 1.0
             constraint.joint_constraints.append(part)
         goal.request.goal_constraints = [constraint]
@@ -829,7 +889,8 @@ class ObjectPlanner:
         goal.planning_options.planning_scene_diff.is_diff = True
         goal.planning_options.planning_scene_diff.robot_state.is_diff = True
         print(f'Planning ONLY with MoveIt (velocity={self.velocity_scaling:.0%}, '
-              f'acceleration={self.acceleration_scaling:.0%}) ...')
+              f'acceleration={self.acceleration_scaling:.0%}, '
+              f'joint goal tolerance=+-{self.goal_joint_tolerance:.4f}rad) ...')
         handle = future_result(self.node, action.send_goal_async(goal), 10.0, 'MoveGroup goal')
         if not handle.accepted:
             raise RuntimeError('MoveIt planning request rejected')
@@ -845,30 +906,10 @@ class ObjectPlanner:
             raise RuntimeError('MoveIt could not plan a valid trajectory; execution unavailable')
         if not all(name in traj.joint_names for name in self.joints):
             raise RuntimeError('Planned trajectory is missing arm joints')
-
-        # Keep the two goal poses in memory while the operator reviews the plan.
-        # No CSV/SVG writes occur during planning, re-planning, or discarding.
-        # 'yaw' is the TOTAL hand yaw (object yaw offset + IK search yaw).
-        wrist_quat = self.wrist_orientation(yaw)
-
-        self.plan = StoredPlan(
-            object_id=obj_id, xyz=xyz, approach_xyz=approach,
-            made_at=time.monotonic(), trajectory=response.planned_trajectory,
-            trajectory_start=response.trajectory_start, joint_names=tuple(traj.joint_names),
-            chosen_backoff=backoff, chosen_height=height,
-            chosen_side_offset=self.side_offset, chosen_yaw_deg=yaw,
-            object_reference=obj, wrist_quaternion=wrist_quat,
-            object_yaw_offset_deg=object_yaw_offset)
-        self.publish_plan()
-        self.publish_markers()
-        print(f'\nPLAN READY: {len(traj.points)} points; '+
-              f'RViz: /display_planned_path (pre-grasp only).')
-        print(f'Inspect actual palm direction and clearances. '
-              f'Plan expires after {self.max_plan_age:.0f}s.')
-        print('If the object moves, the reviewed trajectory does NOT chase it. Replan for a new target.')
-        print('Object, desired wrist, measured wrist and errors logged ONLY after successful execution.')
-        print('REVIEW IN RViz: type execute to explicitly APPROVE physical movement (no second prompt), '
-              'or discard to reject it. The chosen plan is never executed automatically.')
+        end = dict(zip(traj.joint_names, traj.points[-1].positions))
+        worst = max(abs(end[j] - float(joint_goal[j])) for j in self.joints)
+        print(f'  Planned end vs IK joints: max {worst*1000:.2f} mrad')
+        return response
 
     def publish_markers(self):
         if self.plan is None:
@@ -984,17 +1025,19 @@ class ObjectPlanner:
             raise RuntimeError('/move_group allow_trajectory_execution is FALSE. '
                                'Plan-only preview works, but physical execution is blocked.')
 
-        obj, xyz = self.find_object(self.plan.object_id)
-        moved = math.dist(xyz, self.plan.xyz)
-        if moved > 0.02:
-            self.plan = None
-            raise RuntimeError(f'Object moved {moved*1000:.1f}mm (>20mm); plan discarded. Replan.')
-        new_offset, _ = self.grasp_yaw_offset_deg(obj)
-        yaw_change = abs(fold_yaw_deg(new_offset - self.plan.object_yaw_offset_deg, 360.0))
-        if yaw_change > 10.0:
-            self.plan = None
-            raise RuntimeError(f'Object rotated {yaw_change:.1f}deg since planning; '
-                               'plan discarded. Replan.')
+        # Fixed benchmark targets have no KARIS object to re-check.
+        if not self.plan.benchmark:
+            obj, xyz = self.find_object(self.plan.object_id)
+            moved = math.dist(xyz, self.plan.xyz)
+            if moved > 0.02:
+                self.plan = None
+                raise RuntimeError(f'Object moved {moved*1000:.1f}mm (>20mm); plan discarded. Replan.')
+            new_offset, _ = self.grasp_yaw_offset_deg(obj)
+            yaw_change = abs(fold_yaw_deg(new_offset - self.plan.object_yaw_offset_deg, 360.0))
+            if yaw_change > 10.0:
+                self.plan = None
+                raise RuntimeError(f'Object rotated {yaw_change:.1f}deg since planning; '
+                                   'plan discarded. Replan.')
 
         state = self.measured_state()
         measured = dict(zip(state.name, state.position))
@@ -1122,6 +1165,7 @@ class ObjectPlanner:
         goal.trajectory = executing_plan.trajectory
         print('Sending reviewed trajectory to /execute_trajectory ...')
         execution_started_at = time.monotonic()
+        execution_started_wall = time.time()
         handle = future_result(self.node, action.send_goal_async(goal), 10.0, 'execution goal')
         self.plan = None  # one-shot: prevent replaying the same motion
         if not handle.accepted:
@@ -1142,9 +1186,15 @@ class ObjectPlanner:
               f'(4=SUCCEEDED); elapsed={elapsed:.2f}s including action overhead')
         # A successful MoveIt action is NECESSARY but not sufficient to log
         # measured accuracy. We also require recent, post-completion wrist TF.
-        if code != 1 or action_status != GoalStatus.STATUS_SUCCEEDED:
+        succeeded = code == 1 and action_status == GoalStatus.STATUS_SUCCEEDED
+        # KARIS_MOTION_STAGES_V1: logged for failed/aborted moves too.
+        self.log_motion_stages(executing_plan, execution_started_wall,
+                               'success' if succeeded else f'fail_code{code}_status{action_status}')
+        if not succeeded:
             print('No execution-accuracy data logged: MoveIt execution did not report SUCCESS.')
             return False
+        if executing_plan.benchmark:
+            return True  # benchmark rows go to the stage CSV only
         try:
             finished_ros_ns=self.node.get_clock().now().nanoseconds
             xyz,quat,stamp,n_samples=self.measured_wrist_after_execution(finished_ros_ns)
@@ -1174,6 +1224,74 @@ class ObjectPlanner:
         print(f"  Within 5 mm 3D target: {'YES' if float(row['error_3d_mm']) <= 5.0 else 'NO'} "
               '(measurement after execution; NOT a motion abort criterion)')
         return True
+
+    # ---- KARIS_MOTION_STAGES_V1: per-stage error logging (telemetry only) ----
+
+    def measured_arm_joints_after(self, delay_s=0.35, samples_wanted=5):
+        """Median of fresh complete /joint_states arm samples after delay_s."""
+        settle_until = time.monotonic() + delay_s
+        while time.monotonic() < settle_until:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        samples = []
+        deadline = time.monotonic() + 2.0
+        while len(samples) < samples_wanted and time.monotonic() < deadline:
+            self.last_state = None
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+            if self.last_state is not None:
+                q = dict(zip(self.last_state.name, self.last_state.position))
+                samples.append({j: float(q[j]) for j in self.joints})
+        if not samples:
+            raise RuntimeError('No fresh /joint_states for the final stage')
+        return {j: median(s[j] for s in samples) for j in self.joints}
+
+    def log_motion_stages(self, plan, started_wall, outcome):
+        """Write stage rows for one execution. Never raises; never moves the robot."""
+        if self.stage_recorder is None:
+            return
+        try:
+            final = self.measured_arm_joints_after(0.35)
+            jt = plan.trajectory.joint_trajectory
+            stage_joints = {
+                'ik': plan.ik_joints,
+                'planned': {j: float(v) for j, v in zip(jt.joint_names, jt.points[-1].positions)
+                            if j in self.joints},
+                'final': final,
+            }
+            record = stages.read_action_stage_record(
+                self.action_stage_log, self.arm, started_wall - 1.0)
+            if record is None:
+                print(f'WARNING: no action-server stage record in {self.action_stage_log}; '
+                      'track_end/settled/corrected missing. Restart run_g1.sh so the '
+                      'action server loads G1_STAGE_LOG_V1.')
+            else:
+                for name in ('track_end', 'settled', 'corrected'):
+                    q14 = record.get('stages', {}).get(name, {}).get('q')
+                    joints = stages.arm_joints_from_action_q(q14, self.arm)
+                    if joints:
+                        stage_joints[name] = joints
+            if self.stage_fk is None:
+                self.stage_fk = stages.make_compute_fk(
+                    self.node, lambda: dict(self.latest_joint_values))
+            self.stage_recorder.fk = self.stage_fk
+            flags = {
+                'goal_joint_tolerance': self.goal_joint_tolerance,
+                'bias_comp_mm': list(self.bias_comp_mm),
+                'velocity_scaling': self.velocity_scaling,
+            }
+            if record is not None:
+                flags['action'] = record.get('flags', {})
+                flags['hold'] = record.get('hold', '')
+                flags['settled_within_band'] = record.get('settled_within_band')
+            rows = self.stage_recorder.record(
+                arm=self.arm, desired_xyz=plan.approach_xyz,
+                desired_quat=plan.wrist_quaternion, stage_joints=stage_joints,
+                run_label=self.run_label, target_id=plan.object_id,
+                source='benchmark' if plan.benchmark else 'karis_object',
+                repeat=plan.repeat, outcome=outcome, action_record=record, flags=flags)
+            stages.print_stage_summary(rows, self.arm)
+            print(f'STAGE ERROR CSV: {self.stage_recorder.csv_path}')
+        except Exception as exc:  # noqa: BLE001 - logging must not affect motion flow
+            print(f'WARNING: stage error logging failed: {exc}')
 
     # ---- SRDF named-pose kitting sequence (independent right/left groups) ----
 
@@ -1381,6 +1499,50 @@ class ObjectPlanner:
             rclpy.shutdown()
 
 
+def add_motion_error_arguments(parser):
+    """KARIS_MOTION_STAGES_V1 flags, shared with karis_motion_benchmark.py.
+    Defaults reproduce the previous planner behaviour exactly."""
+    parser.add_argument('--goal-joint-tolerance', type=float, default=0.01,
+                        help='MoveIt joint goal tolerance per arm joint around the IK solution '
+                             '(rad, default 0.01 = previous behaviour; try 0.001)')
+    parser.add_argument('--bias-comp-mm', default='0,0,0',
+                        help='Systematic wrist bias to compensate, "dx,dy,dz" in mm (pelvis). '
+                             'IK aims at desired - bias. Take it from karis_error_report.py.')
+    parser.add_argument('--stage-log', default=stages.DEFAULT_STAGE_CSV,
+                        help='Per-stage error CSV (use "off" to disable)')
+    parser.add_argument('--action-stage-log',
+                        default=os.environ.get('G1_STAGE_LOG', stages.DEFAULT_ACTION_STAGE_LOG),
+                        help='JSONL written by the action server (G1_STAGE_LOG)')
+    parser.add_argument('--run-label', default='karis',
+                        help='Label for this test round in the stage CSV, e.g. r0_baseline')
+
+
+def validate_motion_error_arguments(parser, args):
+    if not math.isfinite(args.goal_joint_tolerance) or not 0.0005 <= args.goal_joint_tolerance <= 0.05:
+        parser.error('--goal-joint-tolerance must be in [0.0005,0.05] rad')
+    try:
+        args.bias_comp_mm = stages.parse_bias_mm(args.bias_comp_mm)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if str(args.stage_log).lower() in ('off', 'none', ''):
+        args.stage_log = None
+    if not args.run_label or any(c in args.run_label for c in ',\n\r'):
+        parser.error('--run-label must be non-empty without commas/newlines')
+
+
+def print_motion_error_configuration(args):
+    print(f'Motion-error round: label={args.run_label}, '
+          f'joint goal tolerance=+-{args.goal_joint_tolerance:.4f}rad, '
+          'bias comp=({:+.2f},{:+.2f},{:+.2f})mm'.format(*args.bias_comp_mm))
+    print(f'Stage error log: {args.stage_log or "off"}; action stages: {args.action_stage_log}')
+
+
+def motion_error_kwargs(args):
+    return dict(goal_joint_tolerance=args.goal_joint_tolerance,
+                bias_comp_mm=args.bias_comp_mm, stage_log=args.stage_log,
+                action_stage_log=args.action_stage_log, run_label=args.run_label)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm', choices=('left', 'right'), default='right',
@@ -1438,6 +1600,7 @@ def main():
                         help='Optional CSV path override. Default is '
                              '/workspace/karis_goal_logs/<arm>_execution_accuracy.csv; '
                              'one row per successful measured execution with bullseye SVG and 3D HTML')
+    add_motion_error_arguments(parser)
     args = parser.parse_args()
     # Read each default from the selected arm, while allowing independent CLI
     # overrides for X, Y, Z. Never silently replace operator offsets during IK
@@ -1475,6 +1638,7 @@ def main():
         parser.error('--yaw-period must be in [10,360] degrees')
     if not math.isfinite(args.yaw_reference):
         parser.error('--yaw-reference must be finite')
+    validate_motion_error_arguments(parser, args)
 
     print(f'KARIS configuration: arm={args.arm}, wrist palm axis='
           f"{'-Y' if args.arm == 'left' and args.left_palm_axis == 'minus-y' else '+Y'}",
@@ -1491,6 +1655,7 @@ def main():
     print('Offset rotation with yaw: ' + ('ON (hand swings around the object)' if args.rotate_offset_with_yaw
           else 'OFF (offsets fixed in pelvis; hand pivots about the wrist)'))
     print(f'Execution accuracy log: {args.goal_log}')
+    print_motion_error_configuration(args)
     print('Physical execution requires an existing plan AND the explicit execute command.')
 
     client = None
@@ -1502,7 +1667,8 @@ def main():
                                args.left_palm_axis, args.allow_left_execution,
                                args.srdf, args.max_step_attempts,
                                args.follow_object_yaw, args.yaw_period, args.yaw_reference,
-                               args.rotate_offset_with_yaw)
+                               args.rotate_offset_with_yaw,
+                               **motion_error_kwargs(args))
         print('\nKARIS → MoveIt interactive REVIEW & EXECUTE')
         print('Commands: list | OBJECT_ID | plan OBJECT_ID | kit OBJECT_ID | plan-class CLASS_NAME | execute | discard | quit')
         print('Enter an OBJECT_ID alone to PLAN ONLY. After RViz review, typing execute APPROVES physical motion.')

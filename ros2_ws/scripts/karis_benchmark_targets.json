@@ -1,0 +1,225 @@
+{
+  "frame_id": "pelvis",
+  "link": "<arm>_wrist_yaw_link",
+  "description": "Fixed wrist targets for the motion-error benchmark. Taken from desired wrist poses that were planned and executed successfully (error <10 mm) in karis_goal_logs, except left_center_mirrored.",
+  "right": [
+    {
+      "id": "right_center",
+      "xyz": [
+        0.2188,
+        -0.1709,
+        0.0688
+      ],
+      "quat_xyzw": [
+        -0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-11-18 id 2c3c920d6161",
+      "note": "median of past targets",
+      "executed_before": true
+    },
+    {
+      "id": "right_near",
+      "xyz": [
+        0.1037,
+        -0.1684,
+        0.0593
+      ],
+      "quat_xyzw": [
+        -0.706768,
+        -0.021885,
+        0.021885,
+        0.706768
+      ],
+      "yaw_deg": 3.5,
+      "source": "executed 2026-11-25 id d74c9ab24398",
+      "note": "smallest X (close to body)",
+      "executed_before": true
+    },
+    {
+      "id": "right_far",
+      "xyz": [
+        0.3259,
+        -0.1122,
+        0.1082
+      ],
+      "quat_xyzw": [
+        -0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-10-29 id 2383659035c7",
+      "note": "largest X (extended reach)",
+      "executed_before": true
+    },
+    {
+      "id": "right_inner",
+      "xyz": [
+        0.1366,
+        0.0151,
+        0.0744
+      ],
+      "quat_xyzw": [
+        -0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-11-02 id 890d42ffcf18",
+      "note": "toward the body centre line",
+      "executed_before": true
+    },
+    {
+      "id": "right_outer",
+      "xyz": [
+        0.1067,
+        -0.2913,
+        0.0328
+      ],
+      "quat_xyzw": [
+        -0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-11-19 id 0ba4d6ddd7f7",
+      "note": "far to the side",
+      "executed_before": true
+    },
+    {
+      "id": "right_high",
+      "xyz": [
+        0.2457,
+        0.0132,
+        0.1099
+      ],
+      "quat_xyzw": [
+        -0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-10-29 id 9b5f484d4230",
+      "note": "highest Z",
+      "executed_before": true
+    },
+    {
+      "id": "right_rotated",
+      "xyz": [
+        0.2346,
+        -0.1269,
+        0.0734
+      ],
+      "quat_xyzw": [
+        -0.653705,
+        0.269574,
+        -0.269574,
+        0.653705
+      ],
+      "yaw_deg": -44.8,
+      "source": "executed 2026-11-23 id 5bc247273af4",
+      "note": "large hand yaw near the centre",
+      "executed_before": true
+    }
+  ],
+  "left": [
+    {
+      "id": "left_center",
+      "xyz": [
+        0.2665,
+        0.2375,
+        0.0564
+      ],
+      "quat_xyzw": [
+        0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-10-30 id a7682746ffaf",
+      "note": "median of past targets",
+      "executed_before": true
+    },
+    {
+      "id": "left_near",
+      "xyz": [
+        0.1294,
+        0.1885,
+        0.0508
+      ],
+      "quat_xyzw": [
+        0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-10-30 id 00c7b36917eb",
+      "note": "smallest X",
+      "executed_before": true
+    },
+    {
+      "id": "left_outer",
+      "xyz": [
+        0.1499,
+        0.3055,
+        0.0771
+      ],
+      "quat_xyzw": [
+        0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": 0.0,
+      "source": "executed 2026-10-30 id 2c330b755f4a",
+      "note": "far to the side",
+      "executed_before": true
+    },
+    {
+      "id": "left_rotated",
+      "xyz": [
+        0.2518,
+        0.2174,
+        0.0832
+      ],
+      "quat_xyzw": [
+        0.705501,
+        -0.047621,
+        -0.047621,
+        0.705501
+      ],
+      "yaw_deg": -7.7,
+      "source": "executed 2026-11-26 id 0b40f6bf5a30",
+      "note": "largest hand yaw",
+      "executed_before": true
+    },
+    {
+      "id": "left_center_mirrored",
+      "xyz": [
+        0.2188,
+        0.1709,
+        0.0688
+      ],
+      "quat_xyzw": [
+        0.707107,
+        0.0,
+        0.0,
+        0.707107
+      ],
+      "yaw_deg": -0.0,
+      "source": "mirror of right_center (Y and yaw negated, left -Y palm orientation)",
+      "note": "NEVER EXECUTED: review carefully in RViz",
+      "executed_before": false
+    }
+  ]
+}

@@ -20,7 +20,7 @@ FILES = {
     'g1_inspire_ftp_bridge.py', 'g1_inspire_ftp_cli.py',
     'g1_inspire_ftp_joint_state_relay.py',
     'ros2_g1_inspire_ftp_hand_action.py', 'g1_wrist_correction.py',
-    'g1_wrist_pose.py',
+    'g1_wrist_pose.py', 'g1_stage_log.py',
 }
 
 class CleanDeploymentTests(unittest.TestCase):

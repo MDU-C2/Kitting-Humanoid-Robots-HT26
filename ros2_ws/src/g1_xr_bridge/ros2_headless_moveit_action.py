@@ -25,6 +25,7 @@ from xr_moveit_goal_conversion import convert_goal
 from xr_ipc_protocol import transact
 from g1_wrist_pose import WristFK
 from g1_wrist_correction import WristCorrection, CorrectionError, JointResponseEstimator, limits_from_urdf
+from g1_stage_log import StageRecord, append_record, stage_log_path
 import yaml
 
 ACTION = '/g1_xr_bridge/follow_joint_trajectory'
@@ -172,6 +173,19 @@ class HeadlessMoveItAction(Node):
                     self.wrist_fk, limits_from_urdf(urdf, ARM_JOINT_NAMES),
                     pos_tol=self.wrist_pos_limit,
                     rot_tol_deg=math.degrees(self.wrist_rot_limit))
+        # G1_SUCCESS_HOLD_MODE_V1: what XR holds after an ordinary success.
+        # measured (default, original): HOLD captures the measured joints, so
+        # only gravity feed-forward holds the arm and any residual error stays.
+        # target: keep commanding the planned final joints via a retained HOLD;
+        # XR still rejects it if it is >0.05rad from measured or jumps >0.003rad.
+        self.success_hold_mode = os.environ.get('G1_SUCCESS_HOLD_MODE', 'measured').strip().lower()
+        if self.success_hold_mode not in ('measured', 'target'):
+            raise ValueError('G1_SUCCESS_HOLD_MODE must be measured or target')
+        # G1_STAGE_LOG_V1: telemetry only; never changes motion.
+        self.stage_log = stage_log_path()
+        self.get_logger().warn(
+            f'G1 success hold mode={self.success_hold_mode}; '
+            f'stage log={self.stage_log or "off"}')
         self.get_logger().warn(
             f'G1 wrist correction mode={self.wrist_correction_mode}; '
             'max joint correction step=0.008rad; cumulative offset=0.035rad; '
@@ -393,11 +407,55 @@ class HeadlessMoveItAction(Node):
                 low_progress_passes = 0
         raise CorrectionError('Wrist correction reached 5-pass safety limit without converging')
 
+    def _new_stage_record(self, goal):
+        # G1_STAGE_LOG_V1: never allowed to prevent execution.
+        try:
+            return StageRecord(goal.request.trajectory.joint_names, {
+                'success_hold_mode': self.success_hold_mode,
+                'goal_check_mode': self.goal_check_mode,
+                'wrist_correction_mode': self.wrist_correction_mode,
+                'wrist_pos_tol_m': self.wrist_pos_limit,
+                'wrist_rot_tol_deg': math.degrees(self.wrist_rot_limit),
+            })
+        except Exception as exc:
+            self.get_logger().warn(f'G1_STAGE_LOG unavailable for this goal: {exc}')
+            return None
+
+    def _hold_after_success(self, final_q, actual, seq, stage_record):
+        """Original behaviour holds measured q; opt-in target mode retains final_q."""
+        if self.success_hold_mode == 'target':
+            try:
+                send(final_q, 'hold', seq, retain_final_target=True)
+                held = 'target'
+            except Exception as hold_exc:
+                # XR refused (e.g. >0.05rad from measured): fall back to original HOLD.
+                self.get_logger().warn(f'Retained target HOLD refused ({hold_exc}); '
+                                       'holding measured joints instead')
+                send(actual, 'hold', seq + 1)
+                held = 'measured_fallback'
+        else:
+            send(actual, 'hold', seq)
+            held = 'measured'
+        if stage_record is not None:
+            stage_record.set(hold=held)
+        return held
+
     def execute(self, goal):
         result = FollowJointTrajectory.Result()
         seq = 0
+        stage_record = self._new_stage_record(goal)
+
+        def mark(name, q):
+            if stage_record is not None:
+                stage_record.stage(name, q)
+
+        def note(**fields):
+            if stage_record is not None:
+                stage_record.set(**fields)
+        max_track_error = 0.0
         try:
             status, baseline, _ = state()
+            mark('start', baseline)
             traj = prepare_trajectory(goal.request.trajectory, baseline, self.max_displacement_rad,
                                       velocity_limits=self.short_goal_velocity_limits)
             # Valid no-motion goals must be verified from fresh LowState;
@@ -429,6 +487,8 @@ class HeadlessMoveItAction(Node):
                 if not valid:
                     raise RuntimeError('No-motion goal rejected: physical wrist/joints outside goal tolerance')
                 self.get_logger().warn('NO_MOTION_GOAL_SUCCESS: fresh LowState within configured goal tolerance')
+                mark('settled', actual)
+                note(outcome='noop_success', final_q=final_noop)
                 goal.succeed()
                 result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
                 result.error_string = 'Valid no-motion goal: hardware already within tolerance'
@@ -451,6 +511,7 @@ class HeadlessMoveItAction(Node):
                 seq += 1
                 status_for_log, actual, velocity = state()
                 error = np.max(np.abs(actual-desired))
+                max_track_error = max(max_track_error, float(error))
                 if now - last_log >= 0.50:
                     last_log = now
                     joint_idx = int(np.argmax(np.abs(actual-desired)))
@@ -476,9 +537,13 @@ class HeadlessMoveItAction(Node):
                 if now-start >= traj.duration:
                     break
                 time.sleep(0.02)
+            # G1_STAGE_LOG_V1: measured q when the trajectory stream ended.
+            mark('track_end', actual)
+            note(max_track_error_rad=max_track_error)
             # G1_SETTLING_DIAGNOSTICS_V1: diagnostic-only change. Keep the exact
             # existing acceptance tolerances and the two-second settling window.
             final_q = traj.sample(traj.duration)
+            note(final_q=final_q)
             settling_at = time.monotonic()
             position_limit = 0.01
             speed_limit = 0.12
@@ -583,7 +648,11 @@ class HeadlessMoveItAction(Node):
                         self.get_logger().warn(
                             f'WRIST_GOAL_SUCCESS: {wrist_description}; '
                             f'joint_max_error={max_pos_error:.4f}rad')
-                    send(actual, 'hold', seq)
+                    mark('settled', actual)
+                    note(settle_time_s=settle_elapsed, settled_within_band=True)
+                    held = self._hold_after_success(final_q, actual, seq, stage_record)
+                    self.get_logger().warn(f'SUCCESS_HOLD mode={held}')
+                    note(outcome='success')
                     goal.succeed()
                     result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
                     result.error_string = (
@@ -592,6 +661,9 @@ class HeadlessMoveItAction(Node):
                         else 'Physical G1 goal confirmed from measured LowState; XR HOLD requested')
                     return result
                 time.sleep(0.02)
+            # G1_STAGE_LOG_V1: state at the end of the 2 s window (band not met).
+            mark('settled', actual)
+            note(settled_within_band=False)
             # Do not change the success rule: if 5mm/2deg is not met,
             # either log a read-only proposed correction or execute only with
             # separate explicit operator approval.
@@ -628,6 +700,9 @@ class HeadlessMoveItAction(Node):
                         f'{w}={corrected_errors[w][0]*1000:.2f}mm/'
                         f'{math.degrees(corrected_errors[w][1]):.2f}deg' for w in active_wrists)
                     self.get_logger().warn(f'WRIST_CORRECTION_SUCCESS: {description}, HOLD verified')
+                    mark('corrected', actual)
+                    note(outcome='corrected_success', hold='corrected_target',
+                         corrected_q=corrected_q.tolist())
                     goal.succeed()
                     result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
                     result.error_string = 'Measured wrist target reached after bounded correction; XR corrected HOLD verified'
@@ -647,9 +722,11 @@ class HeadlessMoveItAction(Node):
                 f'(limit {speed_limit:.2f}rad/s) at {ARM_JOINT_NAMES[fastest_joint]}')
         except Exception as exc:
             self.get_logger().error(f'Physical goal aborted: {exc}')
+            note(outcome='abort', error=str(exc)[:300])
             try:
                 _, actual, _ = state()
                 send(actual, 'hold', seq)
+                mark('abort', actual)
             except Exception as hold_exc:
                 self.get_logger().error(f'HOLD request failed: {hold_exc}; independent operator stop REQUIRED')
             if goal.is_active:
@@ -662,6 +739,11 @@ class HeadlessMoveItAction(Node):
             result.error_string = str(exc)
             return result
         finally:
+            # G1_STAGE_LOG_V1: written for success, cancel and abort; never raises.
+            if stage_record is not None:
+                if stage_record.data.get('outcome') == 'unknown' and goal.is_cancel_requested:
+                    stage_record.set(outcome='cancel')
+                append_record(stage_record, self.stage_log, self.get_logger())
             with self.lock:
                 self.busy = False
 
