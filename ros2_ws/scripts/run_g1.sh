@@ -191,7 +191,23 @@ if [[ "$G1_GOAL_CHECK_MODE" == wrist ]] && \
   echo 'Wrist-goal completion integration not installed. No motor controller started.' >&2
   exit 2
 fi
+# G1_MOTION_ERROR_ITERATION_V1: success-hold mode and per-goal stage log.
+# measured = original behaviour. target = keep commanding the planned final
+# joints after success (XR still enforces its 0.05rad / 0.003rad hold limits).
+export G1_SUCCESS_HOLD_MODE="${G1_SUCCESS_HOLD_MODE:-measured}"
+export G1_STAGE_LOG="${G1_STAGE_LOG:-/workspace/karis_goal_logs/action_stages.jsonl}"
+case "$G1_SUCCESS_HOLD_MODE" in
+  measured|target) ;;
+  *) echo "Invalid G1_SUCCESS_HOLD_MODE=$G1_SUCCESS_HOLD_MODE (measured or target)" >&2; exit 2 ;;
+esac
+if [[ "$G1_SUCCESS_HOLD_MODE" == target ]] && \
+   { ! grep -q 'G1_SUCCESS_HOLD_MODE_V1' /workspace/src/g1_xr_bridge/ros2_headless_moveit_action.py || \
+     ! grep -q 'G1_SUCCESS_HOLD_MODE_V1' /workspace/src/g1_xr_bridge/xr_headless_moveit.py; }; then
+  echo 'G1_SUCCESS_HOLD_MODE=target requested but not installed. No motor controller started.' >&2
+  exit 2
+fi
 echo "G1 defaults: gravity=$G1_GRAVITY_MODEL; goal_check=$G1_GOAL_CHECK_MODE"
+echo "G1 motion-error: success_hold=$G1_SUCCESS_HOLD_MODE; correction=${G1_WRIST_CORRECTION_MODE:-preview}; stage_log=$G1_STAGE_LOG"
 echo 'WARNING: Next step activates physical Unitree G1 arm control.'
 echo 'A trained operator, clear area, and independent tested stop method are REQUIRED.'
 echo 'This launcher and Ctrl+C are NOT an emergency stop.'

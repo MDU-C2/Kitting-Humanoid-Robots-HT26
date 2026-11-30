@@ -190,10 +190,16 @@ class Control:
         retain_target = msg.get('retain_final_target', False)
         if type(retain_target) is not bool:
             raise ValueError('retain_final_target must be boolean')
+        # G1_SUCCESS_HOLD_MODE_V1: an opt-in success hold of the planned final
+        # target is the second allowed use. Jump/distance checks below still apply.
+        correction_approved = (
+            os.environ.get('G1_WRIST_CORRECTION_MODE', 'preview') == 'execute' and
+            os.environ.get('G1_WRIST_CORRECTION_OPERATOR_ACK') == 'G1_WRIST_CORRECTION_SUPERVISED')
+        target_hold_enabled = os.environ.get('G1_SUCCESS_HOLD_MODE', 'measured') == 'target'
         if retain_target and (source != 'hold' or
-                os.environ.get('G1_WRIST_CORRECTION_MODE', 'preview') != 'execute' or
-                os.environ.get('G1_WRIST_CORRECTION_OPERATOR_ACK') != 'G1_WRIST_CORRECTION_SUPERVISED'):
-            raise ValueError('Retained HOLD requires explicitly approved wrist correction mode')
+                not (correction_approved or target_hold_enabled)):
+            raise ValueError('Retained HOLD requires explicitly approved wrist correction mode '
+                             'or G1_SUCCESS_HOLD_MODE=target')
         if type(seq) is not int or seq < 0:
             raise ValueError('Invalid sequence')
         with self.lock:
