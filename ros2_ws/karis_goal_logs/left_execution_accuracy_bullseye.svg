@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1150 610" width="1150" height="610">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="35" y="35" font-family="sans-serif" font-size="24" font-weight="bold" fill="#14233a">G1 wrist execution error · bullseye</text>
+<text x="35" y="58" font-family="sans-serif" font-size="14" fill="#536579">Actual wrist TF minus desired MoveIt wrist goal, in pelvis · mm · successful executions only</text>
+<text x="35" y="82" font-family="sans-serif" font-size="13" fill="#536579">Center = perfect goal match. Rings = 5, 10, 15 mm; overall 15 mm tolerance applies to the 3D error.</text>
+<text x="64" y="131" font-family="sans-serif" font-size="18" fill="#14233a">X / Y error</text>
+<rect x="64" y="151" width="285" height="285" fill="#fafcff" stroke="#b1bfcc"/>
+<circle cx="206.50" cy="293.50" r="25.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="206.50" cy="293.50" r="51.00" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="206.50" cy="293.50" r="76.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="64" y1="293.50" x2="349" y2="293.50" stroke="#94a7bc"/>
+<line x1="206.50" y1="151" x2="206.50" y2="436" stroke="#94a7bc"/>
+<circle cx="206.50" cy="293.50" r="2.6" fill="#101827"/>
+<text x="64" y="456" font-family="sans-serif" font-size="12" fill="#536579">-25 mm</text>
+<text x="349" y="456" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+25 mm</text>
+<text x="206.50" y="478" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#14233a">X error (mm) →</text>
+<text x="56" y="166" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+Y</text>
+<text x="56" y="434" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">−Y</text>
+<circle cx="184.40" cy="261.39" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:57:15.788+00:00: ratblock_chamfer_109 — ΔX=-4.33, ΔY=+6.30, ΔZ=-8.50 mm | 3D=11.434 mm</title></circle>
+<circle cx="200.82" cy="314.47" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:58:19.241+00:00: ratblock_chamfer_109 — ΔX=-1.11, ΔY=-4.11, ΔZ=-3.97 mm | 3D=5.820 mm</title></circle>
+<circle cx="189.27" cy="280.83" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:59:24.789+00:00: ratblock_chamfer_109 — ΔX=-3.38, ΔY=+2.48, ΔZ=-6.41 mm | 3D=7.658 mm</title></circle>
+<circle cx="190.41" cy="270.44" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:08.488+00:00: ratblock_chamfer_109 — ΔX=-3.15, ΔY=+4.52, ΔZ=-6.66 mm | 3D=8.644 mm</title></circle>
+<circle cx="186.84" cy="270.94" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:50.188+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+4.42, ΔZ=-5.93 mm | 3D=8.341 mm</title></circle>
+<circle cx="186.89" cy="261.61" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:26.589+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+6.25, ΔZ=-5.84 mm | 3D=9.383 mm</title></circle>
+<circle cx="189.00" cy="278.07" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:57.894+00:00: ratblock_chamfer_109 — ΔX=-3.43, ΔY=+3.03, ΔZ=-7.30 mm | 3D=8.617 mm</title></circle>
+<circle cx="191.74" cy="263.08" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:02:48.845+00:00: ratblock_chamfer_109 — ΔX=-2.89, ΔY=+5.96, ΔZ=-6.54 mm | 3D=9.309 mm</title></circle>
+<circle cx="181.04" cy="293.25" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:03:37.993+00:00: ratblock_chamfer_109 — ΔX=-4.99, ΔY=+0.05, ΔZ=-6.33 mm | 3D=8.058 mm</title></circle>
+<circle cx="194.57" cy="282.87" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:04:35.989+00:00: ratblock_chamfer_109 — ΔX=-2.34, ΔY=+2.08, ΔZ=-3.77 mm | 3D=4.903 mm</title></circle>
+<circle cx="189.03" cy="282.55" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:07:46.333+00:00: ratblock_chamfer_129 — ΔX=-3.43, ΔY=+2.15, ΔZ=+1.01 mm | 3D=4.168 mm</title></circle>
+<circle cx="239.87" cy="311.56" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:09:26.682+00:00: ratblock_chamfer_131 — ΔX=+6.54, ΔY=-3.54, ΔZ=+2.45 mm | 3D=7.834 mm</title></circle>
+<circle cx="181.22" cy="291.53" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:11:37.236+00:00: ratblock_chamfer_145 — ΔX=-4.96, ΔY=+0.39, ΔZ=-3.08 mm | 3D=5.849 mm</title></circle>
+<circle cx="199.20" cy="312.90" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:15:02.282+00:00: ratblock_chamfer_165 — ΔX=-1.43, ΔY=-3.80, ΔZ=-3.78 mm | 3D=5.553 mm</title></circle>
+<circle cx="181.28" cy="286.63" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:16:23.182+00:00: ratblock_chamfer_176 — ΔX=-4.95, ΔY=+1.35, ΔZ=-2.66 mm | 3D=5.776 mm</title></circle>
+<circle cx="242.74" cy="318.87" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:17:27.033+00:00: ratblock_chamfer_178 — ΔX=+7.11, ΔY=-4.97, ΔZ=+5.36 mm | 3D=10.196 mm</title></circle>
+<circle cx="193.12" cy="284.37" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:20:14.734+00:00: ratblock_chamfer_191 — ΔX=-2.62, ΔY=+1.79, ΔZ=-1.73 mm | 3D=3.615 mm</title></circle>
+<circle cx="180.67" cy="305.79" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:22:09.032+00:00: ratblock_chamfer_199 — ΔX=-5.07, ΔY=-2.41, ΔZ=-5.33 mm | 3D=7.737 mm</title></circle>
+<circle cx="195.48" cy="312.43" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:23:52.733+00:00: ratblock_chamfer_208 — ΔX=-2.16, ΔY=-3.71, ΔZ=-3.60 mm | 3D=5.607 mm</title></circle>
+<circle cx="195.78" cy="282.35" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:25:13.332+00:00: ratblock_chamfer_217 — ΔX=-2.10, ΔY=+2.19, ΔZ=-0.71 mm | 3D=3.115 mm</title></circle>
+<circle cx="199.34" cy="247.67" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:52:23.352+00:00: ratblock_chamfer_37 — ΔX=-1.40, ΔY=+8.99, ΔZ=+2.65 mm | 3D=9.473 mm</title></circle>
+<circle cx="192.92" cy="266.25" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:54:36.451+00:00: ratblock_chamfer_43 — ΔX=-2.66, ΔY=+5.34, ΔZ=+2.13 mm | 3D=6.339 mm</title></circle>
+<circle cx="203.46" cy="277.10" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:57:19.902+00:00: ratblock_chamfer_48 — ΔX=-0.60, ΔY=+3.22, ΔZ=+3.33 mm | 3D=4.671 mm</title></circle>
+<circle cx="195.90" cy="286.69" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:11:34.793+00:00: ratblock_chamfer_63 — ΔX=-2.08, ΔY=+1.33, ΔZ=-0.95 mm | 3D=2.645 mm</title></circle>
+<circle cx="232.24" cy="283.65" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:14:34.893+00:00: ratblock_chamfer_78 — ΔX=+5.05, ΔY=+1.93, ΔZ=+0.93 mm | 3D=5.483 mm</title></circle>
+<circle cx="164.52" cy="283.62" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-11-24T10:30:11.210+00:00: ratblock_chamfer_29 — ΔX=-8.23, ΔY=+1.94, ΔZ=-10.31 mm | 3D=13.335 mm</title></circle>
+<circle cx="218.68" cy="299.52" r="6.3" fill="#d25736" stroke="white" stroke-width="1.1" opacity="1"><title>2026-11-26T10:03:14.957+00:00: ratblock_chamfer_100 — ΔX=+2.39, ΔY=-1.18, ΔZ=+3.89 mm | 3D=4.715 mm</title></circle>
+<text x="430" y="131" font-family="sans-serif" font-size="18" fill="#14233a">X / Z error</text>
+<rect x="430" y="151" width="285" height="285" fill="#fafcff" stroke="#b1bfcc"/>
+<circle cx="572.50" cy="293.50" r="25.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="572.50" cy="293.50" r="51.00" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="572.50" cy="293.50" r="76.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="430" y1="293.50" x2="715" y2="293.50" stroke="#94a7bc"/>
+<line x1="572.50" y1="151" x2="572.50" y2="436" stroke="#94a7bc"/>
+<circle cx="572.50" cy="293.50" r="2.6" fill="#101827"/>
+<text x="430" y="456" font-family="sans-serif" font-size="12" fill="#536579">-25 mm</text>
+<text x="715" y="456" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+25 mm</text>
+<text x="572.50" y="478" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#14233a">X error (mm) →</text>
+<text x="422" y="166" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+Z</text>
+<text x="422" y="434" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">−Z</text>
+<circle cx="550.40" cy="336.87" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:57:15.788+00:00: ratblock_chamfer_109 — ΔX=-4.33, ΔY=+6.30, ΔZ=-8.50 mm | 3D=11.434 mm</title></circle>
+<circle cx="566.82" cy="313.73" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:58:19.241+00:00: ratblock_chamfer_109 — ΔX=-1.11, ΔY=-4.11, ΔZ=-3.97 mm | 3D=5.820 mm</title></circle>
+<circle cx="555.27" cy="326.18" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:59:24.789+00:00: ratblock_chamfer_109 — ΔX=-3.38, ΔY=+2.48, ΔZ=-6.41 mm | 3D=7.658 mm</title></circle>
+<circle cx="556.41" cy="327.46" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:08.488+00:00: ratblock_chamfer_109 — ΔX=-3.15, ΔY=+4.52, ΔZ=-6.66 mm | 3D=8.644 mm</title></circle>
+<circle cx="552.84" cy="323.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:50.188+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+4.42, ΔZ=-5.93 mm | 3D=8.341 mm</title></circle>
+<circle cx="552.89" cy="323.31" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:26.589+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+6.25, ΔZ=-5.84 mm | 3D=9.383 mm</title></circle>
+<circle cx="555.00" cy="330.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:57.894+00:00: ratblock_chamfer_109 — ΔX=-3.43, ΔY=+3.03, ΔZ=-7.30 mm | 3D=8.617 mm</title></circle>
+<circle cx="557.74" cy="326.83" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:02:48.845+00:00: ratblock_chamfer_109 — ΔX=-2.89, ΔY=+5.96, ΔZ=-6.54 mm | 3D=9.309 mm</title></circle>
+<circle cx="547.04" cy="325.76" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:03:37.993+00:00: ratblock_chamfer_109 — ΔX=-4.99, ΔY=+0.05, ΔZ=-6.33 mm | 3D=8.058 mm</title></circle>
+<circle cx="560.57" cy="312.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:04:35.989+00:00: ratblock_chamfer_109 — ΔX=-2.34, ΔY=+2.08, ΔZ=-3.77 mm | 3D=4.903 mm</title></circle>
+<circle cx="555.03" cy="288.35" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:07:46.333+00:00: ratblock_chamfer_129 — ΔX=-3.43, ΔY=+2.15, ΔZ=+1.01 mm | 3D=4.168 mm</title></circle>
+<circle cx="605.87" cy="281.00" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:09:26.682+00:00: ratblock_chamfer_131 — ΔX=+6.54, ΔY=-3.54, ΔZ=+2.45 mm | 3D=7.834 mm</title></circle>
+<circle cx="547.22" cy="309.22" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:11:37.236+00:00: ratblock_chamfer_145 — ΔX=-4.96, ΔY=+0.39, ΔZ=-3.08 mm | 3D=5.849 mm</title></circle>
+<circle cx="565.20" cy="312.79" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:15:02.282+00:00: ratblock_chamfer_165 — ΔX=-1.43, ΔY=-3.80, ΔZ=-3.78 mm | 3D=5.553 mm</title></circle>
+<circle cx="547.28" cy="307.07" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:16:23.182+00:00: ratblock_chamfer_176 — ΔX=-4.95, ΔY=+1.35, ΔZ=-2.66 mm | 3D=5.776 mm</title></circle>
+<circle cx="608.74" cy="266.17" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:17:27.033+00:00: ratblock_chamfer_178 — ΔX=+7.11, ΔY=-4.97, ΔZ=+5.36 mm | 3D=10.196 mm</title></circle>
+<circle cx="559.12" cy="302.30" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:20:14.734+00:00: ratblock_chamfer_191 — ΔX=-2.62, ΔY=+1.79, ΔZ=-1.73 mm | 3D=3.615 mm</title></circle>
+<circle cx="546.67" cy="320.68" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:22:09.032+00:00: ratblock_chamfer_199 — ΔX=-5.07, ΔY=-2.41, ΔZ=-5.33 mm | 3D=7.737 mm</title></circle>
+<circle cx="561.48" cy="311.88" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:23:52.733+00:00: ratblock_chamfer_208 — ΔX=-2.16, ΔY=-3.71, ΔZ=-3.60 mm | 3D=5.607 mm</title></circle>
+<circle cx="561.78" cy="297.10" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:25:13.332+00:00: ratblock_chamfer_217 — ΔX=-2.10, ΔY=+2.19, ΔZ=-0.71 mm | 3D=3.115 mm</title></circle>
+<circle cx="565.34" cy="280.01" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:52:23.352+00:00: ratblock_chamfer_37 — ΔX=-1.40, ΔY=+8.99, ΔZ=+2.65 mm | 3D=9.473 mm</title></circle>
+<circle cx="558.92" cy="282.63" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:54:36.451+00:00: ratblock_chamfer_43 — ΔX=-2.66, ΔY=+5.34, ΔZ=+2.13 mm | 3D=6.339 mm</title></circle>
+<circle cx="569.46" cy="276.50" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:57:19.902+00:00: ratblock_chamfer_48 — ΔX=-0.60, ΔY=+3.22, ΔZ=+3.33 mm | 3D=4.671 mm</title></circle>
+<circle cx="561.90" cy="298.32" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:11:34.793+00:00: ratblock_chamfer_63 — ΔX=-2.08, ΔY=+1.33, ΔZ=-0.95 mm | 3D=2.645 mm</title></circle>
+<circle cx="598.24" cy="288.78" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:14:34.893+00:00: ratblock_chamfer_78 — ΔX=+5.05, ΔY=+1.93, ΔZ=+0.93 mm | 3D=5.483 mm</title></circle>
+<circle cx="530.52" cy="346.09" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-11-24T10:30:11.210+00:00: ratblock_chamfer_29 — ΔX=-8.23, ΔY=+1.94, ΔZ=-10.31 mm | 3D=13.335 mm</title></circle>
+<circle cx="584.68" cy="273.66" r="6.3" fill="#d25736" stroke="white" stroke-width="1.1" opacity="1"><title>2026-11-26T10:03:14.957+00:00: ratblock_chamfer_100 — ΔX=+2.39, ΔY=-1.18, ΔZ=+3.89 mm | 3D=4.715 mm</title></circle>
+<text x="796" y="131" font-family="sans-serif" font-size="18" fill="#14233a">Y / Z error</text>
+<rect x="796" y="151" width="285" height="285" fill="#fafcff" stroke="#b1bfcc"/>
+<circle cx="938.50" cy="293.50" r="25.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="938.50" cy="293.50" r="51.00" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<circle cx="938.50" cy="293.50" r="76.50" fill="none" stroke="#8b9eb3" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="796" y1="293.50" x2="1081" y2="293.50" stroke="#94a7bc"/>
+<line x1="938.50" y1="151" x2="938.50" y2="436" stroke="#94a7bc"/>
+<circle cx="938.50" cy="293.50" r="2.6" fill="#101827"/>
+<text x="796" y="456" font-family="sans-serif" font-size="12" fill="#536579">-25 mm</text>
+<text x="1081" y="456" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+25 mm</text>
+<text x="938.50" y="478" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#14233a">Y error (mm) →</text>
+<text x="788" y="166" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">+Z</text>
+<text x="788" y="434" text-anchor="end" font-family="sans-serif" font-size="12" fill="#536579">−Z</text>
+<circle cx="970.61" cy="336.87" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:57:15.788+00:00: ratblock_chamfer_109 — ΔX=-4.33, ΔY=+6.30, ΔZ=-8.50 mm | 3D=11.434 mm</title></circle>
+<circle cx="917.53" cy="313.73" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:58:19.241+00:00: ratblock_chamfer_109 — ΔX=-1.11, ΔY=-4.11, ΔZ=-3.97 mm | 3D=5.820 mm</title></circle>
+<circle cx="951.17" cy="326.18" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T10:59:24.789+00:00: ratblock_chamfer_109 — ΔX=-3.38, ΔY=+2.48, ΔZ=-6.41 mm | 3D=7.658 mm</title></circle>
+<circle cx="961.56" cy="327.46" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:08.488+00:00: ratblock_chamfer_109 — ΔX=-3.15, ΔY=+4.52, ΔZ=-6.66 mm | 3D=8.644 mm</title></circle>
+<circle cx="961.06" cy="323.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:00:50.188+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+4.42, ΔZ=-5.93 mm | 3D=8.341 mm</title></circle>
+<circle cx="970.39" cy="323.31" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:26.589+00:00: ratblock_chamfer_109 — ΔX=-3.85, ΔY=+6.25, ΔZ=-5.84 mm | 3D=9.383 mm</title></circle>
+<circle cx="953.93" cy="330.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:01:57.894+00:00: ratblock_chamfer_109 — ΔX=-3.43, ΔY=+3.03, ΔZ=-7.30 mm | 3D=8.617 mm</title></circle>
+<circle cx="968.92" cy="326.83" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:02:48.845+00:00: ratblock_chamfer_109 — ΔX=-2.89, ΔY=+5.96, ΔZ=-6.54 mm | 3D=9.309 mm</title></circle>
+<circle cx="938.75" cy="325.76" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:03:37.993+00:00: ratblock_chamfer_109 — ΔX=-4.99, ΔY=+0.05, ΔZ=-6.33 mm | 3D=8.058 mm</title></circle>
+<circle cx="949.13" cy="312.74" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-28T11:04:35.989+00:00: ratblock_chamfer_109 — ΔX=-2.34, ΔY=+2.08, ΔZ=-3.77 mm | 3D=4.903 mm</title></circle>
+<circle cx="949.45" cy="288.35" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:07:46.333+00:00: ratblock_chamfer_129 — ΔX=-3.43, ΔY=+2.15, ΔZ=+1.01 mm | 3D=4.168 mm</title></circle>
+<circle cx="920.44" cy="281.00" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:09:26.682+00:00: ratblock_chamfer_131 — ΔX=+6.54, ΔY=-3.54, ΔZ=+2.45 mm | 3D=7.834 mm</title></circle>
+<circle cx="940.47" cy="309.22" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:11:37.236+00:00: ratblock_chamfer_145 — ΔX=-4.96, ΔY=+0.39, ΔZ=-3.08 mm | 3D=5.849 mm</title></circle>
+<circle cx="919.10" cy="312.79" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:15:02.282+00:00: ratblock_chamfer_165 — ΔX=-1.43, ΔY=-3.80, ΔZ=-3.78 mm | 3D=5.553 mm</title></circle>
+<circle cx="945.37" cy="307.07" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:16:23.182+00:00: ratblock_chamfer_176 — ΔX=-4.95, ΔY=+1.35, ΔZ=-2.66 mm | 3D=5.776 mm</title></circle>
+<circle cx="913.13" cy="266.17" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:17:27.033+00:00: ratblock_chamfer_178 — ΔX=+7.11, ΔY=-4.97, ΔZ=+5.36 mm | 3D=10.196 mm</title></circle>
+<circle cx="947.63" cy="302.30" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:20:14.734+00:00: ratblock_chamfer_191 — ΔX=-2.62, ΔY=+1.79, ΔZ=-1.73 mm | 3D=3.615 mm</title></circle>
+<circle cx="926.21" cy="320.68" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:22:09.032+00:00: ratblock_chamfer_199 — ΔX=-5.07, ΔY=-2.41, ΔZ=-5.33 mm | 3D=7.737 mm</title></circle>
+<circle cx="919.57" cy="311.88" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:23:52.733+00:00: ratblock_chamfer_208 — ΔX=-2.16, ΔY=-3.71, ΔZ=-3.60 mm | 3D=5.607 mm</title></circle>
+<circle cx="949.65" cy="297.10" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T09:25:13.332+00:00: ratblock_chamfer_217 — ΔX=-2.10, ΔY=+2.19, ΔZ=-0.71 mm | 3D=3.115 mm</title></circle>
+<circle cx="984.33" cy="280.01" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:52:23.352+00:00: ratblock_chamfer_37 — ΔX=-1.40, ΔY=+8.99, ΔZ=+2.65 mm | 3D=9.473 mm</title></circle>
+<circle cx="965.75" cy="282.63" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:54:36.451+00:00: ratblock_chamfer_43 — ΔX=-2.66, ΔY=+5.34, ΔZ=+2.13 mm | 3D=6.339 mm</title></circle>
+<circle cx="954.90" cy="276.50" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T10:57:19.902+00:00: ratblock_chamfer_48 — ΔX=-0.60, ΔY=+3.22, ΔZ=+3.33 mm | 3D=4.671 mm</title></circle>
+<circle cx="945.31" cy="298.32" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:11:34.793+00:00: ratblock_chamfer_63 — ΔX=-2.08, ΔY=+1.33, ΔZ=-0.95 mm | 3D=2.645 mm</title></circle>
+<circle cx="948.35" cy="288.78" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-10-30T11:14:34.893+00:00: ratblock_chamfer_78 — ΔX=+5.05, ΔY=+1.93, ΔZ=+0.93 mm | 3D=5.483 mm</title></circle>
+<circle cx="948.38" cy="346.09" r="3.3" fill="#427ca2" stroke="white" stroke-width="0.5" opacity="0.48"><title>2026-11-24T10:30:11.210+00:00: ratblock_chamfer_29 — ΔX=-8.23, ΔY=+1.94, ΔZ=-10.31 mm | 3D=13.335 mm</title></circle>
+<circle cx="932.48" cy="273.66" r="6.3" fill="#d25736" stroke="white" stroke-width="1.1" opacity="1"><title>2026-11-26T10:03:14.957+00:00: ratblock_chamfer_100 — ΔX=+2.39, ΔY=-1.18, ΔZ=+3.89 mm | 3D=4.715 mm</title></circle>
+<rect x="35" y="518" width="1080" height="72" rx="8" fill="#eef4f8"/>
+<text x="53" y="544" font-family="sans-serif" font-size="15" font-weight="bold" fill="#14233a">Latest: ΔX=+2.4 · ΔY=-1.2 · ΔZ=+3.9 mm</text>
+<text x="53" y="572" font-family="sans-serif" font-size="14" fill="#14233a">3D error = 4.7 mm · orientation error = 1.0°</text>
+<text x="637" y="544" font-family="sans-serif" font-size="15" fill="#14233a">Executed samples shown: 27</text>
+<text x="637" y="572" font-family="sans-serif" font-size="14" fill="#14233a">Within 15 mm: 27/27 · mean 3D error: 7.0 mm</text>
+</svg>

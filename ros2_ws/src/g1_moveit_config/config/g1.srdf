@@ -2220,7 +2220,16 @@
   </group_state>
 
 
-
+  <!--  RIGHT ARM - Ready step 3-->
+  <group_state name="3_arm_ready" group="right_arm">
+      <joint name="right_shoulder_pitch_joint" value="0.593411"/>
+      <joint name="right_shoulder_roll_joint" value="-0.802851"/>
+      <joint name="right_shoulder_yaw_joint" value="-0.959931"/>
+      <joint name="right_elbow_joint" value="-0.0523598"/>
+      <joint name="right_wrist_roll_joint" value="-0.610865"/>
+      <joint name="right_wrist_pitch_joint" value="-0.558505"/>
+      <joint name="right_wrist_yaw_joint" value="0.0698131"/>
+  </group_state>
 
 
   <!-- Right Inspire FTP: Home -->

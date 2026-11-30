@@ -26,7 +26,7 @@ import sys
 # Prefer the explicitly deployed /tmp version while testing; fall back to
 # the persistent workspace copy. Print the selected path for verification.
 candidates = (
-    '/workspace/scripts/karis_object_review_execute.py',
+    '/workspace/scripts/test4.py',
     '/tmp/karis_object_review_execute.py',
 )
 planner = next((p for p in candidates if os.path.isfile(p)), None)

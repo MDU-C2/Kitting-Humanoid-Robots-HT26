@@ -7,11 +7,16 @@ Designed for the existing G1/ROS 2 Humble container and ROS graph.
   - ONLY successful, confirmed MoveIt executions with fresh final wrist TF log object, desired wrist, actual wrist and pose errors to CSV + bullseye SVG.
   - 'execute' is the one explicit physical-approval command for THE SAME stored trajectory (no second typed confirmation).
   - 'discard' forgets the plan without writing a log; 'quit' exits.
+  - 'kit OBJECT_ID' plans approach for RViz review; 'execute' then runs approach,
+    Ratblock pre-grip, Ratblock grip, and 2_arm_ready with per-step replanning retries.
   - Defaults: 100% MoveIt velocity/acceleration scaling; arm-specific accuracy
     logs and calibrated wrist offsets; one IK candidate; left hand -Y down
     and left execution available via explicit execute.
+  - Optional --follow-object-yaw rotates the palm-down wrist about pelvis Z to
+    follow the KARIS object yaw (folded by --yaw-period). ON by default;
+    pass --no-follow-object-yaw to keep the hand yaw fixed.
 
-No G1 controller is started here. No execution is ever requested by 'plan'.
+No G1 controller is started here. No execution is requested by 'plan' or 'kit'.
 Right wrist +Y points downward; with mirrored Inspire FTP left-hand mounting,
 left wrist -Y points downward instead. Review the real palm in RViz first.
 The planner searches feasible wrist-backoff, clearance and modest yaw alternatives
@@ -19,7 +24,7 @@ when collision-checked IK fails and --max-ik-trials > 1. The arm-specific
 preferred backoff is an empirical wrist offset, not a palm/fingertip TCP. The signed pelvis-Y
 side offset is fixed for each planning run (not automatically searched). Automatic IK
 search does NOT establish that the hand is aligned for a grasp. The table and
-objects may not be in the MoveIt collision scene. No Cartesian descent/grasp.
+objects may not be in the MoveIt collision scene. No Cartesian descent; kit mode commands grasp via SRDF hand poses.
 """
 
 import argparse
@@ -29,6 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
+import xml.etree.ElementTree as ET
 import math
 import sys
 import time
@@ -70,9 +76,42 @@ LEFT_WRIST_Q = (+math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
 # Z = object Z + height. This is a wrist-link pre-grasp, not palm TCP.
 # One IK trial is the default so calibration values are not silently changed.
 DEFAULT_PICK_OFFSETS_M = {
-    'right': {'wrist_backoff': 0.223, 'side_offset': -0.032, 'height': 0.110},
+    'right': {'wrist_backoff': 0.230, 'side_offset': -0.032, 'height': 0.085},
     'left':  {'wrist_backoff': 0.233, 'side_offset': +0.0225, 'height': 0.085},
 }
+
+
+def quat_to_rpy_deg(q):
+    """ZYX (yaw-pitch-roll) Euler angles in degrees from (x, y, z, w)."""
+    x, y, z, w = q
+    n = math.sqrt(x*x + y*y + z*z + w*w)
+    if not math.isfinite(n) or n < 1e-9:
+        raise ValueError('Invalid object quaternion')
+    x, y, z, w = x/n, y/n, z/n, w/n
+    roll = math.atan2(2*(w*x + y*z), 1 - 2*(x*x + y*y))
+    pitch = math.asin(max(-1.0, min(1.0, 2*(w*y - z*x))))
+    yaw = math.atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))
+    return tuple(math.degrees(v) for v in (roll, pitch, yaw))
+
+
+def fold_yaw_deg(yaw, period):
+    """Fold yaw into [-period/2, period/2) for symmetric objects."""
+    return (yaw + period/2.0) % period - period/2.0
+
+
+def object_rpy_deg(obj):
+    """(roll, pitch, yaw) in degrees from a KARIS ObjectPose, or None if the
+    detection has no meaningful orientation (slots, has_orientation=false)."""
+    if not bool(getattr(obj, 'has_orientation', False)):
+        return None
+    q = obj.pose.orientation
+    quat = (float(q.x), float(q.y), float(q.z), float(q.w))
+    if not all(math.isfinite(v) for v in quat):
+        return None
+    try:
+        return quat_to_rpy_deg(quat)
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -90,6 +129,7 @@ class StoredPlan:
     chosen_yaw_deg: float
     object_reference: object
     wrist_quaternion: tuple
+    object_yaw_offset_deg: float = 0.0
 
 
 def future_result(node, future, timeout, label):
@@ -367,7 +407,10 @@ window.addEventListener('resize',render);updateStats();render();
 class ObjectPlanner:
     def __init__(self, arm, height, wrist_backoff, side_offset, max_plan_age, max_start_error,
                  velocity_scaling, acceleration_scaling, max_ik_trials, ik_timeout, goal_log,
-                 left_palm_axis='minus-y', allow_left_execution=True):
+                 left_palm_axis='minus-y', allow_left_execution=True,
+                 srdf_path=None, max_step_attempts=3,
+                 follow_object_yaw=True, yaw_period_deg=90.0, yaw_reference_deg=0.0,
+                 rotate_offset_with_yaw=True):
         rclpy.init()
         self.node = Node('karis_object_review_execute')
         self.arm = arm
@@ -383,6 +426,17 @@ class ObjectPlanner:
         self.max_ik_trials = max_ik_trials
         self.ik_timeout = ik_timeout
         self.goal_log = goal_log
+        self.srdf_path = srdf_path
+        self.max_step_attempts = max_step_attempts
+        self.follow_object_yaw = follow_object_yaw
+        self.yaw_period_deg = yaw_period_deg
+        self.yaw_reference_deg = yaw_reference_deg
+        self.rotate_offset_with_yaw = rotate_offset_with_yaw
+        self.kit_target = None  # Set only after a kit plan is successfully produced.
+        self.srdf_states = None  # Loaded on first kit command, not for plain planning.
+        # Hands and body can publish on separate /joint_states messages.
+        self.latest_joint_values = {}
+        self.latest_joint_at = {}
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self.node, spin_thread=False)
         self.joints = tuple(f'{arm}_{part}_joint' for part in ARM_PARTS)
@@ -442,6 +496,11 @@ class ObjectPlanner:
         if len(msg.name) != len(msg.position):
             return
         q = dict(zip(msg.name, msg.position))
+        seen = time.monotonic()
+        for name, value in q.items():
+            if math.isfinite(value):
+                self.latest_joint_values[name] = float(value)
+                self.latest_joint_at[name] = seen
         if all(name in q and math.isfinite(q[name]) for name in self.joints):
             self.last_state = msg
             self.last_state_at = time.monotonic()
@@ -597,6 +656,27 @@ class ObjectPlanner:
     def palm_axis_name(self):
         return '-Y' if self.arm == 'left' and self.left_palm_axis == 'minus-y' else '+Y'
 
+    def grasp_yaw_offset_deg(self, obj):
+        """Hand yaw offset (pelvis Z) from the object's yaw. Returns (offset, rpy)."""
+        rpy = object_rpy_deg(obj)
+        if not self.follow_object_yaw or rpy is None:
+            return 0.0, rpy
+        offset = fold_yaw_deg(rpy[2] - self.yaw_reference_deg, self.yaw_period_deg)
+        return offset, rpy
+
+    def wrist_offset_xy(self, backoff, yaw_deg):
+        """Wrist XY offset from the object, in pelvis. At yaw 0 this is the
+        calibrated (-backoff, side_offset). With rotate_offset_with_yaw the whole
+        offset is rotated about the OBJECT by the hand yaw (same sign as
+        wrist_orientation), so the hand swings around the object instead of
+        pivoting about the wrist and overshooting sideways."""
+        dx, dy = -backoff, self.side_offset
+        if not self.rotate_offset_with_yaw:
+            return dx, dy
+        t = math.radians(yaw_deg)
+        c, s = math.cos(t), math.sin(t)
+        return dx*c - dy*s, dx*s + dy*c
+
     def ik_candidates(self):
         # Try the requested height/backoff first with arm-specific palm-down
         # orientation. Only if max_ik_trials > 1, relax backoff, height or yaw.
@@ -649,19 +729,23 @@ class ObjectPlanner:
             raise RuntimeError('IK response missing valid arm joints')
         return code, values
 
-    def choose_ik_for_live_target(self, xyz, measured):
+    def choose_ik_for_live_target(self, xyz, measured, base_yaw=0.0):
         client = self.service(GetPositionIK, '/compute_ik')
         tried_codes = {}
         for attempt, (backoff, height, yaw) in enumerate(self.ik_candidates(), 1):
-            wrist_xyz = (xyz[0] - backoff, xyz[1] + self.side_offset, xyz[2] + height)
-            quat = self.wrist_orientation(yaw)
+            total_yaw = base_yaw + yaw
+            off_x, off_y = self.wrist_offset_xy(backoff, total_yaw)
+            wrist_xyz = (xyz[0] + off_x, xyz[1] + off_y, xyz[2] + height)
+            quat = self.wrist_orientation(total_yaw)
             print(f'  IK {attempt:02d}/{self.max_ik_trials}: wrist-backoff={backoff:.3f}m '
                   f'side-offset={self.side_offset:+.4f}m height={height:.3f}m '
-                  f'yaw={yaw:+.0f}deg ', end='', flush=True)
+                  f'yaw={total_yaw:+.1f}deg (object {base_yaw:+.1f} + search {yaw:+.0f}) '
+                  f'offset=({off_x:+.3f},{off_y:+.3f})m ',
+                  end='', flush=True)
             code, values = self.compute_ik(client, wrist_xyz, quat, measured)
             print(f'-> code={code}', flush=True)
             if code == 1:
-                return values, wrist_xyz, backoff, height, yaw
+                return values, wrist_xyz, backoff, height, total_yaw
             tried_codes[code] = tried_codes.get(code, 0) + 1
         raise RuntimeError(
             f'No collision-checked palm-down IK among {attempt} nearby poses; '
@@ -686,7 +770,19 @@ class ObjectPlanner:
         # If the user moved the object during the IK search, update the target
         # and solve again once. We do not continuously command a moving robot.
         for refresh_index in range(2):
-            joint_goal, approach, backoff, height, yaw = self.choose_ik_for_live_target(xyz, measured)
+            object_yaw_offset, rpy = self.grasp_yaw_offset_deg(obj)
+            if rpy is None:
+                print('Object has no valid orientation; hand yaw = 0 (calibrated).')
+            else:
+                print(f'Object RPY (pelvis): roll={rpy[0]:+.1f} pitch={rpy[1]:+.1f} '
+                      f'yaw={rpy[2]:+.1f} deg')
+                if self.follow_object_yaw:
+                    print(f'Following object yaw: folded to {self.yaw_period_deg:.0f}deg '
+                          f'symmetry, hand yaw offset={object_yaw_offset:+.1f} deg')
+                else:
+                    print('Object yaw NOT used (--no-follow-object-yaw set).')
+            joint_goal, approach, backoff, height, yaw = self.choose_ik_for_live_target(
+                xyz, measured, object_yaw_offset)
             latest_obj, latest_xyz = self.find_object(obj_id)
             displacement = math.dist(latest_xyz, xyz)
             if displacement <= 0.02:
@@ -702,7 +798,7 @@ class ObjectPlanner:
         print(f'Selected wrist target: ({approach[0]:+.4f}, {approach[1]:+.4f}, '
               f'{approach[2]:+.4f}) pelvis')
         print(f'Selected wrist backoff={backoff:.3f}m, side-offset={self.side_offset:+.4f}m, '
-              f'height={height:.3f}m, yaw={yaw:+.0f}deg')
+              f'height={height:.3f}m, yaw={yaw:+.1f}deg')
         print('NOTE: If backoff/height/yaw differ from the preferred values, verify '
               'the actual hand is correctly over the object in RViz.')
 
@@ -752,6 +848,7 @@ class ObjectPlanner:
 
         # Keep the two goal poses in memory while the operator reviews the plan.
         # No CSV/SVG writes occur during planning, re-planning, or discarding.
+        # 'yaw' is the TOTAL hand yaw (object yaw offset + IK search yaw).
         wrist_quat = self.wrist_orientation(yaw)
 
         self.plan = StoredPlan(
@@ -760,7 +857,8 @@ class ObjectPlanner:
             trajectory_start=response.trajectory_start, joint_names=tuple(traj.joint_names),
             chosen_backoff=backoff, chosen_height=height,
             chosen_side_offset=self.side_offset, chosen_yaw_deg=yaw,
-            object_reference=obj, wrist_quaternion=wrist_quat)
+            object_reference=obj, wrist_quaternion=wrist_quat,
+            object_yaw_offset_deg=object_yaw_offset)
         self.publish_plan()
         self.publish_markers()
         print(f'\nPLAN READY: {len(traj.points)} points; '+
@@ -891,6 +989,12 @@ class ObjectPlanner:
         if moved > 0.02:
             self.plan = None
             raise RuntimeError(f'Object moved {moved*1000:.1f}mm (>20mm); plan discarded. Replan.')
+        new_offset, _ = self.grasp_yaw_offset_deg(obj)
+        yaw_change = abs(fold_yaw_deg(new_offset - self.plan.object_yaw_offset_deg, 360.0))
+        if yaw_change > 10.0:
+            self.plan = None
+            raise RuntimeError(f'Object rotated {yaw_change:.1f}deg since planning; '
+                               'plan discarded. Replan.')
 
         state = self.measured_state()
         measured = dict(zip(state.name, state.position))
@@ -974,14 +1078,14 @@ class ObjectPlanner:
             print('LEFT ARM EXECUTION BLOCKED: plus-y is the legacy V8 orientation '
                   'associated with the observed upside-down left hand. '
                   'Use --left-palm-axis minus-y instead and review in RViz.')
-            return
+            return False
         if self.arm == 'left' and not self.allow_left_execution:
             print('LEFT ARM EXECUTION BLOCKED: this run was started with '
                   '--no-allow-left-execution. Restart without that flag to enable execution.')
-            return
+            return False
         self.verify_execute()
         if self.plan is None:
-            return
+            return False
         obj_id = self.plan.object_id
         print('\nPHYSICAL MOVEMENT AUTHORIZED BY THE execute COMMAND.')
         print('Operator must review RViz and clear the area BEFORE entering execute; '
@@ -990,8 +1094,8 @@ class ObjectPlanner:
         print(f'Chosen wrist geometry: backoff={self.plan.chosen_backoff:.3f}m '
               f'side-offset={self.plan.chosen_side_offset:+.4f}m '
               f'height={self.plan.chosen_height:.3f}m '
-              f'yaw={self.plan.chosen_yaw_deg:+.0f}deg (uncalibrated TCP).')
-        print('Only the PRE-GRASP wrist pose is planned. No descent and no grip.')
+              f'yaw={self.plan.chosen_yaw_deg:+.1f}deg (uncalibrated TCP).')
+        print('This trajectory is approach-only; kit mode commands the hand afterward.')
         # Typing 'execute' is the separate explicit human approval; do NOT
         # silently auto-run from object selection. Keep all live preflight checks.
         print(f'Executing approved plan for {obj_id} after final live-state checks...')
@@ -1040,7 +1144,7 @@ class ObjectPlanner:
         # measured accuracy. We also require recent, post-completion wrist TF.
         if code != 1 or action_status != GoalStatus.STATUS_SUCCEEDED:
             print('No execution-accuracy data logged: MoveIt execution did not report SUCCESS.')
-            return
+            return False
         try:
             finished_ros_ns=self.node.get_clock().now().nanoseconds
             xyz,quat,stamp,n_samples=self.measured_wrist_after_execution(finished_ros_ns)
@@ -1049,7 +1153,7 @@ class ObjectPlanner:
         except (RuntimeError,OSError,ValueError,KeyError) as exc:
             print(f'WARNING: MoveIt execution succeeded, but final TF measurement/logging '
                   f'failed: {exc}. Do not replay motion just to repair the log.')
-            return
+            return True  # Motion succeeded; do not retry solely because logging failed.
         print(f'\n=== EXECUTION ACCURACY (pelvis -> {self.arm}_wrist_yaw_link) ===')
         print(f'  KARIS object: {executing_plan.xyz}')
         print(f'  Desired wrist: {executing_plan.approach_xyz}')
@@ -1069,6 +1173,207 @@ class ObjectPlanner:
             print(f'INTERACTIVE 3D ERROR VIEW: {html_path}')
         print(f"  Within 5 mm 3D target: {'YES' if float(row['error_3d_mm']) <= 5.0 else 'NO'} "
               '(measurement after execution; NOT a motion abort criterion)')
+        return True
+
+    # ---- SRDF named-pose kitting sequence (independent right/left groups) ----
+
+    def load_srdf_states(self):
+        """Read the same named joint targets used by RViz from a local SRDF file."""
+        if self.srdf_states is not None:
+            return self.srdf_states
+        if self.srdf_path:
+            path = Path(self.srdf_path).expanduser()
+        else:
+            # Check next to the program first; --srdf can override the path.
+            candidates = [Path(__file__).with_name('g1.srdf'),
+                          Path(__file__).with_name('g1(2).srdf'),
+                          Path.cwd() / 'g1.srdf', Path.cwd() / 'g1(2).srdf']
+            path = next((p for p in candidates if p.is_file()), None)
+        if path is None or not path.is_file():
+            raise RuntimeError('SRDF not found: put g1.srdf next to this .py file '
+                               'or provide --srdf /full/path/to/g1.srdf')
+        try:
+            root = ET.parse(path).getroot()
+            found = {}
+            for state in root.findall('group_state'):
+                key = (state.get('group'), state.get('name'))
+                found[key] = {j.attrib['name']: float(j.attrib['value'])
+                              for j in state.findall('joint')}
+        except (OSError, ET.ParseError, KeyError, ValueError) as exc:
+            raise RuntimeError(f'Cannot read SRDF named states in {path}: {exc}') from exc
+        needed = [(f'{self.arm}_hand', 'pre_grip_ratblock'),
+                  (f'{self.arm}_hand', 'grip_ratblock'),
+                  (f'{self.arm}_arm', '2_arm_ready')]
+        for key in needed:
+            if not found.get(key):
+                raise RuntimeError(f'Missing named SRDF state: {key[0]} / {key[1]}')
+        self.srdf_states = found
+        print(f'Loaded named motion targets from SRDF: {path}')
+        return found
+
+    def plan_named_pose(self, group, pose_name):
+        """Plan a joint-space motion to an SRDF group_state from current MoveIt state."""
+        named = self.load_srdf_states().get((group, pose_name))
+        if not named:
+            raise RuntimeError(f'SRDF state {group}/{pose_name} not found')
+        action = ActionClient(self.node, MoveGroup, '/move_action')
+        if not action.wait_for_server(timeout_sec=8.0):
+            raise RuntimeError('MoveIt /move_action server unavailable')
+        goal = MoveGroup.Goal()
+        goal.request.group_name = group
+        goal.request.num_planning_attempts = 5
+        goal.request.allowed_planning_time = 15.0
+        goal.request.max_velocity_scaling_factor = self.velocity_scaling
+        goal.request.max_acceleration_scaling_factor = self.acceleration_scaling
+        goal.request.start_state.is_diff = True
+        c = Constraints()
+        c.name = f'karis_kit_{group}_{pose_name}'
+        for joint_name, target in named.items():
+            j = JointConstraint()
+            j.joint_name = joint_name
+            j.position = target
+            j.tolerance_above = 0.01
+            j.tolerance_below = 0.01
+            j.weight = 1.0
+            c.joint_constraints.append(j)
+        goal.request.goal_constraints = [c]
+        goal.planning_options.plan_only = True
+        goal.planning_options.replan = False
+        goal.planning_options.planning_scene_diff.is_diff = True
+        goal.planning_options.planning_scene_diff.robot_state.is_diff = True
+        handle = future_result(self.node, action.send_goal_async(goal), 10.0,
+                               f'{group}/{pose_name}: plan goal')
+        if not handle.accepted:
+            raise RuntimeError(f'{group}/{pose_name}: MoveIt rejected plan')
+        result = future_result(self.node, handle.get_result_async(), 45.0,
+                               f'{group}/{pose_name}: plan result').result
+        trajectory = result.planned_trajectory
+        jt = trajectory.joint_trajectory
+        if int(result.error_code.val) != 1 or not jt.points:
+            raise RuntimeError(f'{group}/{pose_name}: MoveIt planning failed '
+                               f'(code={result.error_code.val})')
+        if not set(named).issubset(set(jt.joint_names)):
+            raise RuntimeError(f'{group}/{pose_name}: planned trajectory missing joints')
+        return trajectory
+
+    def execute_named_trajectory(self, trajectory, label):
+        """Execute only after MoveIt returned a complete plan; report action result."""
+        action = ActionClient(self.node, ExecuteTrajectory, '/execute_trajectory')
+        if not action.wait_for_server(timeout_sec=8.0):
+            raise RuntimeError('/execute_trajectory unavailable')
+        goal = ExecuteTrajectory.Goal()
+        goal.trajectory = trajectory
+        handle = future_result(self.node, action.send_goal_async(goal), 10.0,
+                               f'{label}: execution goal')
+        if not handle.accepted:
+            raise RuntimeError(f'{label}: MoveIt rejected execution request')
+        try:
+            wrapped = future_result(self.node, handle.get_result_async(), 180.0,
+                                    f'{label}: execution result')
+        except KeyboardInterrupt:
+            print('Cancel requested. Use the robot physical stop if necessary.')
+            future_result(self.node, handle.cancel_goal_async(), 5.0, 'cancel')
+            raise
+        code = int(wrapped.result.error_code.val)
+        status = int(wrapped.status)
+        print(f'{label}: execution result code={code}, action_status={status}')
+        return code == 1 and status == GoalStatus.STATUS_SUCCEEDED
+
+    def near_named_pose(self, group, pose_name, tolerance_rad=0.08):
+        """Check fresh joint feedback before retrying a possibly completed motion."""
+        named = self.load_srdf_states()[(group, pose_name)]
+        deadline = time.monotonic() + 0.6
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+            now = time.monotonic()
+            if all(j in self.latest_joint_values
+                   and now - self.latest_joint_at.get(j, 0.0) < 0.8
+                   for j in named):
+                return all(abs(self.latest_joint_values[j] - value) <= tolerance_rad
+                           for j, value in named.items())
+        return False
+
+    def run_named_step(self, group, pose_name):
+        """Retry this named motion only, replanning from the CURRENT joint state."""
+        label = f'{group}/{pose_name}'
+        for trial in range(1, self.max_step_attempts + 1):
+            print(f'\nKIT: {label} (attempt {trial}/{self.max_step_attempts})')
+            # A controller can report failure even after the motion reached goal.
+            if trial > 1 and self.near_named_pose(group, pose_name):
+                print(f'{label}: joint feedback already matches goal; no replay needed.')
+                return True
+            try:
+                trajectory = self.plan_named_pose(group, pose_name)
+                if self.execute_named_trajectory(trajectory, label):
+                    print(f'KIT: {label} completed.')
+                    return True
+            except RuntimeError as exc:
+                # An execution timeout has UNKNOWN physical outcome. Never
+                # launch another trajectory while one may still be running.
+                if ('execution result: timeout' in str(exc)
+                        or 'execution goal: timeout' in str(exc)):
+                    print(f'KIT: {label}: execution outcome unknown ({exc}). '
+                          'No automatic retry while action may still be running.')
+                    return False
+                print(f'KIT: {label}: {exc}')
+            if trial < self.max_step_attempts:
+                print('Retrying this step with a freshly planned trajectory ...')
+        # If the last execution reported failure, see whether it actually arrived.
+        if self.near_named_pose(group, pose_name):
+            print(f'{label}: final joint feedback matches requested named pose.')
+            return True
+        print(f'KIT STOPPED: {label} did not reach goal in '
+              f'{self.max_step_attempts} attempts. Later dependent steps skipped.')
+        return False
+
+    def execute_kitting(self):
+        """Execute reviewed approach, pre-grip, grip, and 2_arm_ready in order."""
+        if self.plan is None:
+            raise RuntimeError('No reviewed approach plan. Use kit OBJECT_ID first.')
+        object_id = self.plan.object_id
+        self.kit_target = None  # One-shot; never replay the kit by typing execute twice.
+        # Validate required named poses BEFORE moving the arm toward the object.
+        self.load_srdf_states()
+        print(f'\n=== KIT PICKUP: {object_id} / {self.arm} ===')
+        print('Sequence: reviewed approach -> pre_grip_ratblock -> '
+              'grip_ratblock -> 2_arm_ready')
+        print(f'Failed steps are replanned up to {self.max_step_attempts} attempts. '
+              'No subsequent step runs unless its predecessor completes.')
+        if self.arm == 'left' and (self.left_palm_axis == 'plus-y'
+                                   or not self.allow_left_execution):
+            raise RuntimeError('Left execution disabled by current palm-axis/execution flags')
+
+        for trial in range(1, self.max_step_attempts + 1):
+            print(f'\nKIT: approach (attempt {trial}/{self.max_step_attempts})')
+            try:
+                if trial > 1:
+                    # Re-detect target, recompute IK, replan from CURRENT arm state.
+                    self.make_plan(object_id)
+                if self.execute():
+                    break
+            except RuntimeError as exc:
+                if ('execution result: timeout' in str(exc)
+                        or 'execution goal: timeout' in str(exc)):
+                    raise RuntimeError('Approach action outcome unknown. '
+                                       'Not retrying while motion may be active.') from exc
+                print(f'KIT: approach failed: {exc}')
+            if trial < self.max_step_attempts:
+                print('Retrying approach with fresh KARIS object position and plan ...')
+        else:
+            print('KIT STOPPED: approach failed; the hand will not close.')
+            return False
+
+        steps = ((f'{self.arm}_hand', 'pre_grip_ratblock'),
+                 (f'{self.arm}_hand', 'grip_ratblock'),
+                 (f'{self.arm}_arm', '2_arm_ready'))
+        for group, name in steps:
+            if not self.run_named_step(group, name):
+                return False
+        print('\n=== KIT PICKUP MOTION SEQUENCE COMPLETE ===')
+        print('The arm reached 2_arm_ready after commanding both Ratblock hand poses.')
+        print('NOTE: Completion means MoveIt motions completed; object retention is '
+              'not independently verified. No placement/release is performed.')
+        return True
 
     def close(self):
         self.node.destroy_node()
@@ -1089,10 +1394,10 @@ def main():
                              'use --no-allow-left-execution for preview-only testing.')
     parser.add_argument('--height', type=float, default=None,
                         help='Wrist pre-grasp Z height above detected object (m). '
-                             'Defaults: right 0.110, left 0.085.')
+                             'Defaults: right 0.100, left 0.085.')
     parser.add_argument('--wrist-backoff', type=float, default=None,
                         help='Wrist backoff behind object in pelvis X (m). '
-                             'Defaults: right 0.223, left 0.233.')
+                             'Defaults: right 0.230, left 0.233.')
     parser.add_argument('--side-offset', type=float, default=None,
                         help='Signed lateral wrist shift in pelvis Y (m): +Y left, -Y right; '
                              'defaults: right -0.032, left +0.0225. Fixed during IK search.')
@@ -1108,6 +1413,26 @@ def main():
                         help='MoveIt planning velocity scaling (0 < value <= 1; default 1.00)')
     parser.add_argument('--acceleration-scaling', type=float, default=1.00,
                         help='MoveIt planning acceleration scaling (0 < value <= 1; default 1.00)')
+    parser.add_argument('--srdf', default=None,
+                        help='Path to g1.srdf containing arm/hand named poses for kit mode. '
+                             'When omitted, search next to this script and in working directory.')
+    parser.add_argument('--max-step-attempts', type=int, default=3,
+                        help='Maximum fresh plan/execute attempts for EACH kit motion (default 3).')
+    parser.add_argument('--follow-object-yaw', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='Rotate the palm-down wrist about pelvis Z to match the KARIS '
+                             'object yaw (folded by --yaw-period). ON by default; '
+                             'use --no-follow-object-yaw for a fixed hand yaw.')
+    parser.add_argument('--rotate-offset-with-yaw', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='Rotate the wrist backoff/side offset about the object by the hand yaw '
+                             'so the hand swings around the object (stops sideways overshoot). '
+                             'ON by default; only applies when the hand yaw is non-zero.')
+    parser.add_argument('--yaw-period', type=float, default=90.0,
+                        help='Object yaw symmetry in degrees (90 for square Ratblocks, 180 for '
+                             'rectangular, 360 for none).')
+    parser.add_argument('--yaw-reference', type=float, default=0.0,
+                        help='Object yaw (deg) at which your calibrated offsets were measured.')
     parser.add_argument('--accuracy-log', '--goal-log', dest='goal_log',
                         default=None,
                         help='Optional CSV path override. Default is '
@@ -1140,10 +1465,16 @@ def main():
         parser.error('--max-plan-age must be in [10,300] seconds')
     if not math.isfinite(args.max_start_error) or not 0.01 <= args.max_start_error <= 0.08:
         parser.error('--max-start-error must be in [0.01,0.08] rad')
+    if not 1 <= args.max_step_attempts <= 10:
+        parser.error('--max-step-attempts must be between 1 and 10')
     if not math.isfinite(args.velocity_scaling) or not 0.0 < args.velocity_scaling <= 1.0:
         parser.error('--velocity-scaling must be in (0,1]')
     if not math.isfinite(args.acceleration_scaling) or not 0.0 < args.acceleration_scaling <= 1.0:
         parser.error('--acceleration-scaling must be in (0,1]')
+    if not math.isfinite(args.yaw_period) or not 10.0 <= args.yaw_period <= 360.0:
+        parser.error('--yaw-period must be in [10,360] degrees')
+    if not math.isfinite(args.yaw_reference):
+        parser.error('--yaw-reference must be finite')
 
     print(f'KARIS configuration: arm={args.arm}, wrist palm axis='
           f"{'-Y' if args.arm == 'left' and args.left_palm_axis == 'minus-y' else '+Y'}",
@@ -1152,6 +1483,13 @@ def main():
           f'X={-args.wrist_backoff:+.3f}m, Y={args.side_offset:+.4f}m, '
           f'Z={args.height:+.3f}m')
     print(f'IK attempts: {args.max_ik_trials} (1 = one exact calibrated wrist pose)')
+    if args.follow_object_yaw:
+        print(f'Object yaw following: ON (period={args.yaw_period:.0f}deg, '
+              f'reference={args.yaw_reference:+.1f}deg)')
+    else:
+        print('Object yaw following: OFF (hand yaw fixed; omit --no-follow-object-yaw to enable)')
+    print('Offset rotation with yaw: ' + ('ON (hand swings around the object)' if args.rotate_offset_with_yaw
+          else 'OFF (offsets fixed in pelvis; hand pivots about the wrist)'))
     print(f'Execution accuracy log: {args.goal_log}')
     print('Physical execution requires an existing plan AND the explicit execute command.')
 
@@ -1161,11 +1499,14 @@ def main():
                                args.side_offset, args.max_plan_age, args.max_start_error,
                                args.velocity_scaling, args.acceleration_scaling,
                                args.max_ik_trials, args.ik_timeout, args.goal_log,
-                               args.left_palm_axis, args.allow_left_execution)
+                               args.left_palm_axis, args.allow_left_execution,
+                               args.srdf, args.max_step_attempts,
+                               args.follow_object_yaw, args.yaw_period, args.yaw_reference,
+                               args.rotate_offset_with_yaw)
         print('\nKARIS → MoveIt interactive REVIEW & EXECUTE')
-        print('Commands: list | OBJECT_ID | plan OBJECT_ID | plan-class CLASS_NAME | execute | discard | quit')
+        print('Commands: list | OBJECT_ID | plan OBJECT_ID | kit OBJECT_ID | plan-class CLASS_NAME | execute | discard | quit')
         print('Enter an OBJECT_ID alone to PLAN ONLY. After RViz review, typing execute APPROVES physical motion.')
-        print('There is no second EXECUTE <id> prompt; execute itself is the explicit physical approval.')
+        print('For kit OBJECT_ID: review initial approach in RViz; execute approves the WHOLE pickup sequence, including automatic replanning retries.')
         while True:
             try:
                 command = input('\nkaris> ').strip()
@@ -1179,25 +1520,43 @@ def main():
             try:
                 if command in ('list', 'ls'):
                     client.list_objects()
+                elif command.startswith('kit '):
+                    object_id = command[4:].strip()
+                    client.kit_target = None
+                    if not object_id:
+                        print('Usage: kit OBJECT_ID')
+                    else:
+                        client.load_srdf_states()
+                        client.make_plan(object_id)
+                        client.kit_target = object_id
+                        print('KIT PLAN READY. Review approach in RViz, then type execute '
+                              'to run approach, pre-grip, grip, and 2_arm_ready.')
                 elif command.startswith('plan-class '):
+                    client.kit_target = None
                     client.plan_by_class(command[len('plan-class '):].strip())
                 elif command.startswith('plan '):
+                    client.kit_target = None
                     object_id = command[5:].strip()
                     if object_id:
                         client.make_plan(object_id)
                     else:
                         print('Usage: plan OBJECT_ID')
                 elif command == 'execute':
-                    client.execute()
+                    if client.kit_target is not None:
+                        client.execute_kitting()
+                    else:
+                        client.execute()
                 elif command == 'discard':
+                    client.kit_target = None
                     client.plan = None
                     print('Stored plan discarded. No physical execution requested.')
                 elif command == 'help':
-                    print('Commands: list | OBJECT_ID | plan OBJECT_ID | plan-class CLASS_NAME | execute | discard | quit')
+                    print('Commands: list | OBJECT_ID | plan OBJECT_ID | kit OBJECT_ID | plan-class CLASS_NAME | execute | discard | quit')
                     print('Typing execute triggers physical execution after live safeguards; no second confirmation.')
                 else:
                     # Bare object IDs are unambiguous because reserved commands are handled above.
                     # find_object still verifies current KARIS observations and exact object ID.
+                    client.kit_target = None
                     client.make_plan(command)
             except (RuntimeError, ValueError) as exc:
                 print(f'ERROR: {exc}', file=sys.stderr)
