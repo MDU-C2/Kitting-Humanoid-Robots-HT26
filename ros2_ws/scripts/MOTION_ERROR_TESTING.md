@@ -76,10 +76,29 @@ rows yet; the benchmark does not depend on it.
 
 ## Before the first round
 
-1. Restart the pipeline so the action server and XR load the new code:
-   `bash /workspace/scripts/run_g1.sh`. The banner must show
+1. Restart the pipeline so the action server and XR load the new code.
+   Docker terminal 1, the tested project command (see `startG1_KARIS_planner.md`):
+   ```bash
+   cd /workspace
+   env -u CYCLONEDDS_URI -u G1_ROS_EXTRA_INTERFACES \
+   G1_INTERFACE=enx50a03000b0dc G1_ROBOT_IP=192.168.123.161 \
+   G1_ROS_WIFI_INTERFACE=wlp0s20f3 G1_ROS_PEERS=192.168.123.184 ROS_DOMAIN_ID=0 \
+   G1_GRAVITY_MODEL=inspire_ftp G1_GOAL_CHECK_MODE=wrist \
+   G1_WRIST_POS_TOL_M=0.015 G1_WRIST_ROT_TOL_DEG=3.0 G1_WRIST_CORRECTION_MODE=preview \
+   G1_INSPIRE_FTP_ENABLE=1 G1_INSPIRE_FTP_MOTION=1 \
+   G1_INSPIRE_FTP_OPERATOR_ACK=G1_INSPIRE_FTP_SUPERVISED \
+   G1_INSPIRE_FTP_MOVEIT_TRAJECTORY=1 \
+   G1_INSPIRE_FTP_TRAJECTORY_OPERATOR_ACK=G1_INSPIRE_FTP_TRAJECTORY_SUPERVISED \
+   bash /workspace/scripts/run_g1.sh
+   ```
+   The banner must show
    `G1 motion-error: success_hold=measured; correction=preview; stage_log=...`.
-2. Start MoveIt/RViz as usual.
+   The tested success band is **15 mm / 3°**, not the 5 mm / 2° code
+   default. For later rounds, put the extra variables (e.g.
+   `G1_SUCCESS_HOLD_MODE=target`) in front of the same command.
+2. Docker terminal 2: run the benchmark through `karis_benchmark_launch.sh`.
+   Like the KARIS launcher, it copies the DDS settings of the running
+   `move_group`; a plain `python3` call cannot see `/joint_states`.
 3. Each target costs about two approvals (home + target). 7 targets × 2
    repeats ≈ 28 typed `execute`. Use `--only right_center,right_far` or
    `--repeats 1` for a short first try.
@@ -91,19 +110,19 @@ cannot reliably resolve changes below ~1.5 mm.
 
 **r0_baseline: defaults**
 ```bash
-python3 /workspace/scripts/karis_motion_benchmark.py --arm right --run-label r0_baseline --repeats 2
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r0_baseline --repeats 2
 ```
 
 **r1_tol001: tighter planning tolerance**
 ```bash
-python3 /workspace/scripts/karis_motion_benchmark.py --arm right --run-label r1_tol001 --repeats 2 \
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r1_tol001 --repeats 2 \
   --goal-joint-tolerance 0.001
 ```
 
 **r2_holdtarget: keep commanding the target after success** (restart pipeline)
 ```bash
 G1_SUCCESS_HOLD_MODE=target bash /workspace/scripts/run_g1.sh
-python3 /workspace/scripts/karis_motion_benchmark.py --arm right --run-label r2_holdtarget --repeats 2 \
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r2_holdtarget --repeats 2 \
   --goal-joint-tolerance 0.001
 ```
 
@@ -113,7 +132,7 @@ G1_GOAL_CHECK_MODE=wrist G1_WRIST_CORRECTION_MODE=execute \
 G1_WRIST_CORRECTION_OPERATOR_ACK=G1_WRIST_CORRECTION_SUPERVISED \
 G1_WRIST_POS_TOL_M=0.002 G1_WRIST_ROT_TOL_DEG=1.0 G1_SUCCESS_HOLD_MODE=target \
 bash /workspace/scripts/run_g1.sh
-python3 /workspace/scripts/karis_motion_benchmark.py --arm right --run-label r3_correct2mm --repeats 2 \
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r3_correct2mm --repeats 2 \
   --goal-joint-tolerance 0.001
 ```
 Note: with a 2 mm band the success check itself becomes stricter, so goals
@@ -122,7 +141,7 @@ stalls). Watch the outcome counts in the report.
 
 **r4_bias: constant offset, only if a significant bias remains**
 ```bash
-python3 /workspace/scripts/karis_motion_benchmark.py --arm right --run-label r4_bias --repeats 2 \
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r4_bias --repeats 2 \
   --goal-joint-tolerance 0.001 --bias-comp-mm <value from the report>
 ```
 The gravity error depends on the pose, so a single offset can only remove
