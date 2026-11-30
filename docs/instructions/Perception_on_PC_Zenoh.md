@@ -121,6 +121,10 @@ tmux new -s cam 'bash ~/start_cam_both.sh'     # starts sending images to percep
 
 It must print `Publishing 640x480 at 15 Hz ...` and every 10 s `15.0 frames/s`. Then **Ctrl+B, D**.
 
+**Restarted the camera while the bridge from step 1 was already running?** Restart the bridge too
+(laptop terminal: `tmux kill-session -t zenoh; tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'`),
+or the PC gets every frame twice or more (see Troubleshooting).
+
 `start_cam_both.sh` stops old camera/TF processes, sends over `wlan0` to the computers in its peer
 list (`/tmp/cyclonedds_wlan0.xml` in the script: `192.168.123.181` for the motion laptop must be in
 it), starts `/g1/joint_states` (tmux `g1_joints`) and runs `~/start_head_camera.sh ... --tf`
@@ -332,6 +336,7 @@ and the `karis/*` TF frames (`/tf` only goes robot → PC; both ways would loop)
 | `tmux ls` has no `zenoh`, or the session shows `[exited]` | The bridge stopped: start it again (step 1) and read its last lines. |
 | Zenoh `ERROR ... timestamp ...` in a bridge log | The motion laptop's and the PC's clocks differ: turn on time sync (NTP) on both. |
 | Every message twice | Gustav's `start_zenoh.ps1` runs as well: stop one of them. |
+| The browser shows `/g1/head_camera/...` at 30 or 45 frames/s instead of ~15 (every frame 2-3 times), only one bridge runs | The robot's camera was restarted while the motion laptop's bridge kept running: every restart leaves one extra route in the bridge, and each forwards the same frames. Restart the bridge (laptop terminal): `tmux kill-session -t zenoh; tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'`. After restarting the camera (step 3), always restart the bridge too. |
 
 **Camera (robot → PC)**
 

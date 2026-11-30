@@ -15,6 +15,12 @@ Services:
     /karis/save_tray_layout   std_srvs/Trigger: saves the slots of the tray in view (whole tray in
                               view) as the layout the tray pose is fitted to (tray_pose.py)
 
+Parts are published with the mean of their last pose_average tracked poses (less jitter on a still
+part); the average restarts when a part moves or is registered again (pose_average.py). Parts
+symmetric around a CAD axis (symmetric_axes, e.g. "Rund mutter:z") get that axis averaged and a
+steady angle around it. annotate_averaged (also the toggle in the browser view) draws the averaged
+poses instead of the raw ones.
+
 Tray (parameter tray_class, e.g. bricka): pose from its plane, outline and slots, not FoundationPose.
 Published as <tray>_1 (mode "slots", or "outline" before a layout is saved), and every slot on it
 as <type>_hole_<n> (e.g. ratblock_chamfer_hole_1; n per type, fixed by the layout) with the tray's
@@ -38,6 +44,7 @@ except ImportError:
 from rclpy.time import Time
 from rclpy.duration import Duration
 from geometry_msgs.msg import TransformStamped
+from rcl_interfaces.msg import SetParametersResult
 from sensor_msgs.msg import CameraInfo, CompressedImage
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
@@ -47,6 +54,7 @@ from karis_interfaces.msg import ObjectPose, ObjectPoseArray
 from karis_interfaces.srv import GetObjects
 
 from karis_perception import ros_convert as rc
+from karis_perception.pose_average import PoseAverager
 
 IMAGE_QOS = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
                        history=HistoryPolicy.KEEP_LAST, depth=2)
@@ -111,6 +119,19 @@ class PoseEstimatorNode(Node):
         self.isaac_timeout = float(p("isaac_timeout_s", 25.0))
         self.tray_class = str(p("tray_class", "") or "")
         self.tray_layout = str(p("tray_layout", "") or "")
+        # pose averaging of tracked parts (pose_average.py): 0 or 1 = off
+        self.avg_n = int(p("pose_average", 10))
+        self.averager = (PoseAverager(self.avg_n, float(p("pose_average_reset_m", 0.005)),
+                                      float(p("pose_average_reset_deg", 6.0)))
+                         if self.avg_n > 1 else None)
+        self.sym_axes = {}                    # class name -> CAD axis index (0 x, 1 y, 2 z)
+        for item in str(p("symmetric_axes", "Rund mutter:z") or "").split(","):
+            if ":" in item:
+                name, axis = item.rsplit(":", 1)
+                self.sym_axes[name.strip()] = "xyz".index(axis.strip().lower())
+        self.annotate_averaged = bool(p("annotate_averaged", False))
+        self.avg_poses = {}                   # track id -> averaged 4x4 (this frame)
+        self.add_on_set_parameters_callback(self._on_params)
         self.info_msg = None
 
         self._load_vision()
@@ -264,6 +285,8 @@ class PoseEstimatorNode(Node):
         if self.reset_req:
             self.tracker.reset()
             self.seen.clear()
+            if self.averager is not None:
+                self.averager.keep(set())
             self.reset_req = False
             self.get_logger().info("Reset: detecting and registering every part again")
         if self.rereg_req:
@@ -285,6 +308,7 @@ class PoseEstimatorNode(Node):
                 if trk["missed"] == 0:
                     self.seen[trk["id"]] = now
 
+        self._average_poses()
         frame = self.camera_frame or cmsg.header.frame_id or self.info_frame or "camera"
         stamp = cmsg.header.stamp if self.stamp_source == "camera" else self.get_clock().now().to_msg()
         arr = self._make_array(stamp, frame, tm, now)
@@ -311,6 +335,25 @@ class PoseEstimatorNode(Node):
         self._report(tm)
         return True
 
+    def _average_poses(self):
+        """Averaged pose of every tracked part (self.avg_poses); raw poses when averaging is off."""
+        if self.averager is None:
+            self.avg_poses = {}
+            return
+        tracks = self.tracker.tracks
+        self.averager.keep(set(tracks))
+        self.avg_poses = {tid: self.averager.update(tid, trk["pose"], trk["mode"],
+                                                    sym_axis=self.sym_axes.get(trk["cls_name"]))
+                          for tid, trk in tracks.items()}
+
+    def _on_params(self, params):
+        for prm in params:
+            if prm.name == "annotate_averaged":
+                self.annotate_averaged = bool(prm.value)
+                self.get_logger().info("browser / window image: "
+                                       + ("averaged poses" if self.annotate_averaged else "raw poses"))
+        return SetParametersResult(successful=True)
+
     def _compressed(self, cmsg, dmsg, bgr, depth_m):
         """Colour, depth (16-bit PNG in mm) and camera_info for the Isaac helper."""
         info = self.info_msg
@@ -332,7 +375,7 @@ class PoseEstimatorNode(Node):
         arr.processing_ms = float(tm["frame_ms"])
         for trk in self.tracker.tracks.values():
             e = self.ests[trk["cls_name"]]
-            P = trk["pose"]
+            P = self.avg_poses.get(trk["id"], trk["pose"])
             o = ObjectPose()
             o.object_id = rc.slug(trk["id"])
             o.class_name = trk["cls_name"]
@@ -471,9 +514,15 @@ class PoseEstimatorNode(Node):
 
     def _annotate(self, bgr, tm, stamp, frame, publish):
         T_base = self._lookup(self.target_frame, frame)[0] if self.target_frame else None
+        averaged = self.annotate_averaged and self.averager is not None
+        note = (f"poses: averaged (last {self.avg_n}, published)" if averaged else
+                f"poses: raw (published: averaged over {self.avg_n})" if self.averager is not None
+                else "poses: raw (no averaging)")
         vis = self.tracker.draw(bgr, {"frame": self.n, "t": time.perf_counter() - self.t0,
                                       "mode": tm["mode"], "ms": tm["frame_ms"],
-                                      "T_base": T_base, "base_frame": self.target_frame})
+                                      "T_base": T_base, "base_frame": self.target_frame,
+                                      "pose_note": note},
+                                poses=self.avg_poses if averaged else None)
         fps = self._fps()
         import cv2
         cv2.putText(vis, f"ROS {fps:4.1f} fps", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
