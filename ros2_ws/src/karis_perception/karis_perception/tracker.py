@@ -50,14 +50,16 @@ def rot_angle_deg(Ra, Rb):
     return float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))))
 
 
-def draw_frame(rgb, tracks, slots, ests, K, fpu, info, tray=None):
+def draw_frame(rgb, tracks, slots, ests, K, fpu, info, tray=None, poses=None):
+    """poses: track id -> pose to draw instead of the tracker's own (e.g. the averaged ones)."""
+    poses = poses or {}
     vis = rgb.copy()
     if tray is not None and tray.pose is not None:
         vis = tray.draw(vis, K, vision.class_color(tray.cls_id or 0))
     for trk in tracks.values():
         e = ests[trk["cls_name"]]
         color = vision.class_color(trk["cls_id"])
-        center_pose = trk["pose"] @ e["from_origin"]
+        center_pose = poses.get(trk["id"], trk["pose"]) @ e["from_origin"]
         vis = fpu.draw_posed_3d_box(K, img=vis, ob_in_cam=center_pose, bbox=e["bbox"])
         vis = fpu.draw_xyz_axis(vis, ob_in_cam=center_pose, scale=0.6 * e["extent"], K=K,
                                 thickness=2, transparency=0, is_input_rgb=True)
@@ -81,8 +83,10 @@ def draw_frame(rgb, tracks, slots, ests, K, fpu, info, tray=None):
     if info.get("base_frame"):
         lines.append((f"{base}: " + ("from TF" if T_base is not None else "no TF (robot model not running)"),
                       (150, 255, 150) if T_base is not None else (255, 180, 80)))
+    if info.get("pose_note"):
+        lines.append((info["pose_note"], (255, 255, 160)))
     lines.append(("", None))
-    rows = [(trk["id"], trk["cls_id"], trk["pose"], "") for trk in tracks.values()]
+    rows = [(trk["id"], trk["cls_id"], poses.get(trk["id"], trk["pose"]), "") for trk in tracks.values()]
     if tray is not None and tray.pose is not None:
         how = (f"{tray.n_matched} slots matched" if tray.method == "slots" else "outline only, no layout")
         rows.insert(0, (f"{tray.cls_name}_1", tray.cls_id or 0, tray.pose, f"  ({how})"))
@@ -352,9 +356,9 @@ class PoseTracker:
                         "y_m": round(s["centre"][1], 4), "z_m": round(s["centre"][2], 4)})
         return tm
 
-    def draw(self, bgr, info):
+    def draw(self, bgr, info, poses=None):
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        vis = draw_frame(rgb, self.tracks, self.slots, self.ests, self.K, self.fpu, info, self.tray)
+        vis = draw_frame(rgb, self.tracks, self.slots, self.ests, self.K, self.fpu, info, self.tray, poses)
         return cv2.cvtColor(vis, cv2.COLOR_RGB2BGR)
 
     def save_csv(self, out_dir):

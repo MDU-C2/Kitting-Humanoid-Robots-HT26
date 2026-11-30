@@ -5,7 +5,9 @@ annotated image and the detector's masks on a computer without a screen (the Esk
     ros2 run karis_perception web_view --ros-args -p port:=8082 -p topics:="['/karis/viz/annotated/compressed']"
     ros2 launch karis_bringup perception.launch.py ... web_port:=8081
 
-Pages: /  (all topics), /stream/<n> (MJPEG of topic n), /snapshot/<n>.jpg (one frame).
+Pages: /  (all topics), /stream/<n> (MJPEG of topic n), /snapshot/<n>.jpg (one frame),
+/averaged (on/off), /averaged/on, /averaged/off: the perception draws the averaged or the raw
+part poses in its annotated image (its parameter annotate_averaged; the button on the page).
 A topic is only subscribed while a browser shows it, so the perception only draws and encodes
 its annotated image while someone watches. Anyone who can reach the port can watch.
 """
@@ -17,6 +19,8 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 import rclpy
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
@@ -71,7 +75,38 @@ class Feed:
             return f"{fps:.1f} frames/s, last {age:.1f} s ago"
 
 
-def make_handler(feeds):
+class PerceptionParam:
+    """Reads / sets the perception's annotate_averaged parameter (from the HTTP threads)."""
+
+    NAME = "annotate_averaged"
+
+    def __init__(self, node, perception_node):
+        ns = perception_node.rstrip("/")
+        self.get_cli = node.create_client(GetParameters, f"{ns}/get_parameters")
+        self.set_cli = node.create_client(SetParameters, f"{ns}/set_parameters")
+
+    @staticmethod
+    def _wait(cli, req, timeout=2.0):
+        if not cli.wait_for_service(timeout_sec=timeout):
+            return None
+        fut = cli.call_async(req)
+        done = threading.Event()
+        fut.add_done_callback(lambda _f: done.set())
+        return fut.result() if done.wait(timeout) else None
+
+    def get(self):
+        res = self._wait(self.get_cli, GetParameters.Request(names=[self.NAME]))
+        if res is None or not res.values or res.values[0].type != ParameterType.PARAMETER_BOOL:
+            return None
+        return res.values[0].bool_value
+
+    def set(self, on):
+        val = ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=bool(on))
+        res = self._wait(self.set_cli, SetParameters.Request(parameters=[Parameter(name=self.NAME, value=val)]))
+        return res is not None and bool(res.results) and res.results[0].successful
+
+
+def make_handler(feeds, param):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):           # quiet
             pass
@@ -89,6 +124,12 @@ def make_handler(feeds):
                 return self._index()
             if path[0] == "status":
                 return self._text("\n".join(f"{i} {f.topic}: {f.status()}" for i, f in enumerate(feeds)))
+            if path[0] == "averaged":
+                if len(path) == 2 and path[1] in ("on", "off"):
+                    if not param.set(path[1] == "on"):
+                        return self.send_error(503, "perception not reachable")
+                v = param.get()
+                return self._text("unknown" if v is None else ("on" if v else "off"))
             if len(path) == 2 and path[0] == "stream":
                 f = self._feed(path[1])
                 return f and self._stream(f)
@@ -114,9 +155,18 @@ def make_handler(feeds):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>KARIS live view</title>
 <style>body{{font-family:system-ui,sans-serif;margin:16px;background:#111;color:#ddd}}
 h1{{font-size:1.2rem}} h2{{font-size:1rem;margin:16px 0 4px;font-family:monospace}}
-img{{max-width:100%;border:1px solid #444;background:#000}} .st{{margin:0 0 6px;font-size:.85rem;color:#9c9}}</style>
-</head><body><h1>KARIS live view</h1>{items}
-<script>setInterval(async()=>{{try{{const t=(await (await fetch('/status')).text()).split('\\n');
+img{{max-width:100%;border:1px solid #444;background:#000}} .st{{margin:0 0 6px;font-size:.85rem;color:#9c9}}
+button{{font:inherit;width:7.5em;padding:4px 0;margin-left:8px;text-align:center;background:#333;color:#ddd;border:1px solid #666;border-radius:4px;cursor:pointer}}
+button.on{{background:#5a5a20;border-color:#cc6}}</style>
+</head><body><h1>KARIS live view</h1>
+<p>Part poses drawn: <button id="avg" onclick="toggleAvg()">…</button>
+<span style="font-size:.85rem;color:#999">(published poses are always averaged)</span></p>{items}
+<script>let avg=null;
+function showAvg(t){{const b=document.getElementById('avg');avg=t.trim();
+b.textContent=avg==='on'?'averaged':avg==='off'?'raw':'unknown';b.className=avg==='on'?'on':''}}
+async function toggleAvg(){{try{{showAvg(await (await fetch('/averaged/'+(avg==='on'?'off':'on'))).text())}}catch(e){{}}}}
+fetch('/averaged').then(r=>r.text()).then(showAvg).catch(()=>{{}});
+setInterval(async()=>{{try{{const t=(await (await fetch('/status')).text()).split('\\n');
 document.querySelectorAll('.st').forEach(e=>{{const l=t[+e.dataset.i]||'';e.textContent=l.slice(l.indexOf(': ')+2)}})}}catch(e){{}}}},1000)</script>
 </body></html>""", "text/html")
 
@@ -148,7 +198,8 @@ document.querySelectorAll('.st').forEach(e=>{{const l=t[+e.dataset.i]||'';e.text
                     with f.cond:
                         f.cond.wait_for(lambda: f.seq != seq, timeout=5.0)
                         if f.jpeg is None:
-                            continue                     # nothing yet: keep waiting
+                            seq = f.seq                  # nothing yet: wait for the next frame
+                            continue                     # (not a busy loop)
                         # a new frame, or after 5 s the last one again (notices a closed browser)
                         seq, jpeg = f.seq, f.jpeg
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
@@ -168,12 +219,14 @@ class WebView(Node):
         self.bind = str(self.declare_parameter("bind", "0.0.0.0").value)
         topics = list(self.declare_parameter("topics", DEFAULT_TOPICS).value)
         self.feeds = [Feed(self, t) for t in topics]
+        self.param = PerceptionParam(self, str(self.declare_parameter(
+            "perception_node", "/karis_pose_estimator").value))
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = WebView()
-    server = ThreadingHTTPServer((node.bind, node.port), make_handler(node.feeds))
+    server = ThreadingHTTPServer((node.bind, node.port), make_handler(node.feeds, node.param))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     node.get_logger().info(f"web view on http://{node.bind}:{node.port}/ for "

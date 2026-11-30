@@ -22,6 +22,14 @@ karis_pose_estimator:
     reregister_iou: 0.2           # drift check: register a part again if mesh/mask overlap drops below this
     parallel_classes: false       # true = track parts of different classes at the same time (experimental:
                                   # compare "Frame, tracking only" in the summary printed at Ctrl+C)
+    # --- averaging of the published part poses (less jitter on a still part; the tray has its own)
+    pose_average: 10              # mean of a part's last N tracked poses (~1 s at 10 poses/s); 0 = off
+    pose_average_reset_m: 0.005   # a pose this far from the average (the part moved) restarts it
+    pose_average_reset_deg: 6.0
+    symmetric_axes: "Rund mutter:z"   # parts that look the same turned around a CAD axis: that axis
+                                  # is averaged, the angle around it kept steady ("" = none)
+    annotate_averaged: false      # annotated image / browser: draw averaged (true) or raw poses;
+                                  # also the button in the browser view, or ros2 param set
     # --- tray: pose from its plane, outline and slots (not FoundationPose); its slots get its orientation
     tray_class: bricka            # "" = off: the tray through FoundationPose, slots as centre points
     tray_layout: ""               # "" = <karis_dir>/tray_layout.yaml. Save once, whole tray in view:
