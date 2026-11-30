@@ -42,6 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-ros-base \
         ros-humble-rmw-cyclonedds-cpp \
         ros-humble-tf2-ros \
+        ros-humble-apriltag-ros \
+        ros-humble-apriltag-msgs \
         ros-humble-vision-msgs \
         ros-humble-visualization-msgs \
         ros-humble-std-srvs \

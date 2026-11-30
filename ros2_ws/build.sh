@@ -18,7 +18,7 @@ if command -v git >/dev/null; then
 fi
 case "${KARIS_ROLE:-}" in
     perception) B=build_perception; I=install_perception
-                P="karis_interfaces karis_perception karis_bringup" ;;
+                P="karis_interfaces karis_perception karis_bringup karis_calibration" ;;
     isaac)      B=build_isaac; I=install_isaac
                 P="karis_interfaces karis_isaac_fp" ;;
     *)          B=build; I=install
