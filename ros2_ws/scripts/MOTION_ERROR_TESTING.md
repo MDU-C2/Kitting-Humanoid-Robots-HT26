@@ -102,6 +102,13 @@ rows yet; the benchmark does not depend on it.
 3. Each target costs about two approvals (home + target). 7 targets × 2
    repeats ≈ 28 typed `execute`. Use `--only right_center,right_far` or
    `--repeats 1` for a short first try.
+4. Repeat rounds on already-executed targets can add `--auto-execute`. A
+   plan then moves after a 3 s delay without typing, but only if it is a
+   direct joint path: no joint leaves its start/goal range by more than
+   0.10 rad, no joint travels more than 3.0 rad, and the plan lasts at most
+   15 s. Any other plan prints why and asks as usual. The run asks once for
+   `auto` to confirm someone is at the robot with the physical stop.
+   Ctrl-C stops the benchmark (not a moving arm).
 
 ## Rounds (one change each, same targets)
 
@@ -131,13 +138,19 @@ bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r2_hol
 G1_GOAL_CHECK_MODE=wrist G1_WRIST_CORRECTION_MODE=execute \
 G1_WRIST_CORRECTION_OPERATOR_ACK=G1_WRIST_CORRECTION_SUPERVISED \
 G1_WRIST_POS_TOL_M=0.002 G1_WRIST_ROT_TOL_DEG=1.0 G1_SUCCESS_HOLD_MODE=target \
-bash /workspace/scripts/run_g1.sh
+G1_MOVEIT_GOAL_MARGIN_S=30 bash /workspace/scripts/run_g1.sh
 bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r3_correct2mm --repeats 2 \
   --goal-joint-tolerance 0.001
 ```
 Note: with a 2 mm band the success check itself becomes stricter, so goals
 that previously succeeded inside 5 mm now enter correction (or abort if it
 stalls). Watch the outcome counts in the report.
+Correction runs inside the action after the trajectory (also for home
+moves), so MoveIt needs `G1_MOVEIT_GOAL_MARGIN_S=30`; with the default 3 s
+it cancels with TIMED_OUT (-6) during the second or third pass. Setting the
+parameter at runtime does not help: MoveIt reads it only at startup. Targets
+at the edge of the workspace (e.g. `right_far`) can abort with "Correction
+too close to a URDF joint bound"; that is the safety limit working.
 
 **r4_bias: constant offset, only if a significant bias remains**
 ```bash

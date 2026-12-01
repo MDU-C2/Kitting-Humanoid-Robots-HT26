@@ -116,6 +116,22 @@ class TargetAndMappingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown target'):
             stages.load_targets(path, 'right', 'left_center')
 
+    def test_direct_path_gate(self):
+        names = ('a', 'b')
+        straight = [((0.0, 0.5), 0.0), ((0.3, 0.4), 1.0), ((0.6, 0.3), 2.0)]
+        self.assertEqual(stages.direct_path_problems(names, straight), [])
+        # Joint a swings 0.2 rad past its goal before coming back: held.
+        detour = [((0.0, 0.5), 0.0), ((0.8, 0.4), 1.0), ((0.6, 0.3), 2.0)]
+        problems = stages.direct_path_problems(names, detour)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('a: detour 0.200', problems[0])
+        self.assertTrue(stages.direct_path_problems(names, straight, max_duration_s=1.5))
+        far = [((0.0, 0.0), 0.0), ((2.0, 0.0), 5.0)]
+        self.assertIn('travel', stages.direct_path_problems(names, far)[0])
+        self.assertTrue(stages.direct_path_problems(names, straight[:1]))
+        nan = [((0.0, 0.0), 0.0), ((float('nan'), 0.0), 1.0)]
+        self.assertIn('non-finite', stages.direct_path_problems(names, nan)[0])
+
 
 class RecorderTests(unittest.TestCase):
     def setUp(self):
@@ -481,7 +497,13 @@ class SourceContractTests(unittest.TestCase):
         # Every physical call is preceded by an ask() in the same method.
         for call in ('execute_named_trajectory(', 'self.planner.execute()'):
             idx = text.index(call)
-            self.assertGreater(idx, text.rindex('ask(', 0, idx))
+            self.assertGreater(idx, text.rindex('auto_or_ask(', 0, idx))
+        # Auto mode is opt-in, gated by the direct-path check and falls back to ask().
+        self.assertIn("'--auto-execute', action='store_true'", text)
+        gate = text[text.index('def auto_or_ask'):text.index('def show')]
+        self.assertIn('return ask(prompt)', gate)
+        self.assertLess(gate.index('direct_path_problems'), gate.index("return 'execute'"))
+        self.assertIn("!= 'auto'", text)
 
     def test_run_script_and_action_server_defaults(self):
         run = (SCRIPTS / 'run_g1.sh').read_text(encoding='utf-8')

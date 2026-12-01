@@ -11,6 +11,16 @@ import yaml
 import xacro
 
 
+def goal_duration_margin():
+    """Seconds MoveIt waits beyond 1.2x the trajectory duration.
+    G1_MOVEIT_GOAL_MARGIN_S overrides the original 3.0 s (allowed 3..60)."""
+    text = os.environ.get("G1_MOVEIT_GOAL_MARGIN_S", "3.0")
+    value = float(text)
+    if not 3.0 <= value <= 60.0:
+        raise ValueError(f"G1_MOVEIT_GOAL_MARGIN_S must be 3..60 s, got {text}")
+    return value
+
+
 def load_yaml(package_name, relative_path):
     package_share = get_package_share_directory(package_name)
     absolute_path = os.path.join(package_share, relative_path)
@@ -110,7 +120,9 @@ def generate_launch_description():
             moveit_controllers,
             {
                 "trajectory_execution.allowed_execution_duration_scaling": 1.2,
-                "trajectory_execution.allowed_goal_duration_margin": 3.0,
+                # Wrist correction (G1_WRIST_CORRECTION_MODE=execute) runs inside
+                # the action after the trajectory, so it needs a longer margin.
+                "trajectory_execution.allowed_goal_duration_margin": goal_duration_margin(),
                 "trajectory_execution.allowed_start_tolerance": 0.01,
                 # Disabled for real G1 read-only observation.
                 "allow_trajectory_execution": ParameterValue(
