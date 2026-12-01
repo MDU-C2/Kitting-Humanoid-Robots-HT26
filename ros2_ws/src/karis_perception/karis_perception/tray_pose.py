@@ -1,5 +1,5 @@
 """Tray pose from its plane, outline and slots (no FoundationPose), with the slot layout of the
-tray CAD (<karis_dir>/tray_layout.yaml, made by experiments/tray_slots/make_layout_from_cad.py).
+tray CAD (<karis_dir>/tray_layout.yaml, made by `ros2 run karis_perception make_tray_layout`).
 
 The tray is a flat plate with holes. Each detection frame:
   1. plane:    RANSAC plane through the tray mask's depth points -> tray z axis (towards the camera)
