@@ -86,7 +86,8 @@ class Benchmark:
                   for p in jt.points]
         problems = stages.direct_path_problems(
             tuple(jt.joint_names), points, max_detour_rad=self.args.auto_max_detour,
-            max_duration_s=self.args.auto_max_duration)
+            max_duration_s=self.args.auto_max_duration,
+            max_joint_travel_rad=self.args.auto_max_travel)
         if problems:
             print('AUTO-EXECUTE HELD: plan is not a short direct motion:')
             for reason in problems:
@@ -228,6 +229,9 @@ def main():
                              'other plans still ask. Someone must stand at the robot.')
     parser.add_argument('--auto-max-detour', type=float, default=0.10,
                         help='rad a joint may leave its start/goal range (auto only)')
+    parser.add_argument('--auto-max-travel', type=float, default=3.0,
+                        help='rad one joint may travel start->goal to auto-execute '
+                             '(home moves turn wrist_roll ~1.7 rad)')
     parser.add_argument('--auto-max-duration', type=float, default=15.0,
                         help='s a plan may last to auto-execute')
     parser.add_argument('--auto-delay', type=float, default=3.0,
@@ -249,7 +253,8 @@ def main():
         stages.load_targets(args.targets, args.arm, args.only)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    for name, low, high in (('auto_max_detour', 0.0, 0.3), ('auto_max_duration', 1.0, 30.0),
+    for name, low, high in (('auto_max_detour', 0.0, 0.3), ('auto_max_travel', 0.1, 3.5),
+                            ('auto_max_duration', 1.0, 30.0),
                             ('auto_delay', 1.0, 10.0)):
         value = getattr(args, name)
         if not math.isfinite(value) or not low <= value <= high:
