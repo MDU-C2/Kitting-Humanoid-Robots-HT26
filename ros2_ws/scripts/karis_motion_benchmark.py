@@ -34,6 +34,7 @@ from moveit_msgs.msg import DisplayTrajectory, RobotState  # noqa: E402
 from moveit_msgs.srv import GetPositionIK  # noqa: E402
 
 HOME = '2_arm_ready'
+HOME_ACCEPT_RAD = 0.05  # a failed home move still counts if every joint is this close
 
 
 def default_srdf():
@@ -127,6 +128,16 @@ class Benchmark:
             print('Home skipped: this run starts from a different pose than the others.')
             return True
         if not self.planner.execute_named_trajectory(trajectory, f'{self.group}/{HOME}'):
+            # Wrist correction can abort a home move on its own safety checks
+            # (e.g. residual joint speed after a large wrist_roll turn). Home
+            # needs no mm accuracy: continue if the arm stopped close to it.
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                rclpy.spin_once(self.planner.node, timeout_sec=0.1)
+            if self.planner.near_named_pose(self.group, HOME, tolerance_rad=HOME_ACCEPT_RAD):
+                print(f'Home move reported failure, but all joints are within '
+                      f'{HOME_ACCEPT_RAD} rad of {HOME}; continuing.')
+                return True
             raise RuntimeError(f'Could not reach {HOME}; stopping the benchmark.')
         return True
 
