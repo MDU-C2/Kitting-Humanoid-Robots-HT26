@@ -5,7 +5,7 @@
     family: Standard41h12
     size: 0.0423
     max_hamming: 0
-    qos_profile: default
+    qos_profile: sensor_data
 
     detector:
       threads: 2
