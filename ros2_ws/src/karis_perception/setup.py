@@ -28,6 +28,7 @@ setup(
             "make_isaac_meshes = karis_perception.make_isaac_meshes:main",
             "bag_reindex = karis_perception.bag_reindex:main",
             "web_view = karis_perception.web_view_node:main",
+            "make_tray_layout = karis_perception.make_tray_layout:main",
         ],
     },
 )

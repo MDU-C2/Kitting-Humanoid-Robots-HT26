@@ -164,7 +164,9 @@ Logs: [`raw/pipeline_timing/`](raw/pipeline_timing/).
 
 ## Not done yet
 
-- **Item 4, pose stability:** static parts and tray, robot camera.
+- **Item 4, pose stability:** static parts and tray, robot camera. Tools ready: [`tools/record_jitter.py`](tools/record_jitter.py)
+  (σ x/y/z and rotation of the published poses) and [`tools/average_jitter.py`](tools/average_jitter.py)
+  (effect of averaging over N poses).
 - **Item 5, registration correctness and drift:** needs someone at the robot.
 - **Item 6, accuracy against hand-measured positions:** needs someone at the robot.
 - **YOLO on KARIS v11:** only if YOLO should be in the comparison. It needs an environment with
@@ -187,3 +189,6 @@ Logs: [`raw/pipeline_timing/`](raw/pipeline_timing/).
 | `test_gt/` | the test labels |
 | `pipeline_timing/` | full log per model + `run.log` |
 | `params_and_training.json` | parameter counts, training settings and times |
+
+**Tools in [`tools/`](tools/):** `record_jitter.py` and `average_jitter.py` (pose stability, run in the
+perception container), `test_average.py` (offline test of the pose averaging in `pose_average.py`).
