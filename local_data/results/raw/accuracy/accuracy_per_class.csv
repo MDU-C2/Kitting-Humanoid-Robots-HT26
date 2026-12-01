@@ -1,0 +1,64 @@
+model,subset,class,mask_ap50_95,mask_ap50,n_gt
+rfdetr_seg_medium,all,Ihalig bojd kvadrat,0.907893336325336,0.9898489848984899,177
+rfdetr_seg_medium,all,Ihalig bojd kvadrat HOLE 15129400,0.7941437896854961,0.9986594415409712,461
+rfdetr_seg_medium,all,Ratblock Chamfer,0.9533326284332803,1.0,71
+rfdetr_seg_medium,all,Ratblock Chamfer HOLE 48540193,0.8609438457989821,0.9481535805422364,48
+rfdetr_seg_medium,all,Rund mutter,0.9037428353966883,0.9956743247140252,102
+rfdetr_seg_medium,all,Rund mutter HOLE 11432713,0.8246703159382304,1.0,91
+rfdetr_seg_medium,all,bricka,0.9989337499323704,0.9990261321214086,60
+rfdetr_seg_medium,camera_640x480,Ihalig bojd kvadrat,0.9082277660992186,0.993229540345339,144
+rfdetr_seg_medium,camera_640x480,Ihalig bojd kvadrat HOLE 15129400,0.7774297290147464,0.9982084653933224,383
+rfdetr_seg_medium,camera_640x480,Ratblock Chamfer,0.9440096506564131,1.0,50
+rfdetr_seg_medium,camera_640x480,Ratblock Chamfer HOLE 48540193,0.8550103349603412,0.9478880820949568,45
+rfdetr_seg_medium,camera_640x480,Rund mutter,0.9021696815185176,1.0,90
+rfdetr_seg_medium,camera_640x480,Rund mutter HOLE 11432713,0.8082451528404626,1.0,75
+rfdetr_seg_medium,camera_640x480,bricka,0.9996117258784702,0.9996117258784702,50
+rfdetr_seg_medium,phone_photos,Ihalig bojd kvadrat,0.9243242990265412,0.9988351776354105,33
+rfdetr_seg_medium,phone_photos,Ihalig bojd kvadrat HOLE 15129400,0.8711832324977382,1.0,78
+rfdetr_seg_medium,phone_photos,Ratblock Chamfer,0.9731644593030732,1.0,21
+rfdetr_seg_medium,phone_photos,Ratblock Chamfer HOLE 48540193,1.0,1.0,3
+rfdetr_seg_medium,phone_photos,Rund mutter,0.9487623762376237,1.0,12
+rfdetr_seg_medium,phone_photos,Rund mutter HOLE 11432713,0.890940594059406,1.0,16
+rfdetr_seg_medium,phone_photos,bricka,0.9983498349834983,1.0,10
+rfdetr_seg_nano,all,Ihalig bojd kvadrat,0.9077551674720505,0.9935769394463622,177
+rfdetr_seg_nano,all,Ihalig bojd kvadrat HOLE 15129400,0.7839134430846,0.9985511942166063,461
+rfdetr_seg_nano,all,Ratblock Chamfer,0.9631881713359668,1.0,71
+rfdetr_seg_nano,all,Ratblock Chamfer HOLE 48540193,0.8605861027123886,0.9477557752812409,48
+rfdetr_seg_nano,all,Rund mutter,0.9000363153179919,0.9997116216476017,102
+rfdetr_seg_nano,all,Rund mutter HOLE 11432713,0.8147594391583479,0.992978021206376,91
+rfdetr_seg_nano,all,bricka,0.9977400117060887,0.9993507547476057,60
+rfdetr_seg_nano,camera_640x480,Ihalig bojd kvadrat,0.9061872667595998,0.9943596017714681,144
+rfdetr_seg_nano,camera_640x480,Ihalig bojd kvadrat HOLE 15129400,0.7724673755164421,0.9979903548236043,383
+rfdetr_seg_nano,camera_640x480,Ratblock Chamfer,0.957354419569094,1.0,50
+rfdetr_seg_nano,camera_640x480,Ratblock Chamfer HOLE 48540193,0.857211908989198,0.9487948689725346,45
+rfdetr_seg_nano,camera_640x480,Rund mutter,0.8931793084320895,1.0,90
+rfdetr_seg_nano,camera_640x480,Rund mutter HOLE 11432713,0.8013126841526971,1.0,75
+rfdetr_seg_nano,camera_640x480,bricka,0.9996117258784702,0.9996117258784702,50
+rfdetr_seg_nano,phone_photos,Ihalig bojd kvadrat,0.9190684431467205,0.9988351776354105,33
+rfdetr_seg_nano,phone_photos,Ihalig bojd kvadrat HOLE 15129400,0.8417412254164091,1.0,78
+rfdetr_seg_nano,phone_photos,Ratblock Chamfer,0.9783435486405783,1.0,21
+rfdetr_seg_nano,phone_photos,Ratblock Chamfer HOLE 48540193,0.9663366336633663,1.0,3
+rfdetr_seg_nano,phone_photos,Rund mutter,0.9449973944762897,1.0,12
+rfdetr_seg_nano,phone_photos,Rund mutter HOLE 11432713,0.8842904290429044,0.9861386138613859,16
+rfdetr_seg_nano,phone_photos,bricka,0.9915767696172603,1.0,10
+rfdetr_seg_small,all,Ihalig bojd kvadrat,0.9088498415726415,0.996391273742759,177
+rfdetr_seg_small,all,Ihalig bojd kvadrat HOLE 15129400,0.7938341009635623,0.9979791662540086,461
+rfdetr_seg_small,all,Ratblock Chamfer,0.959496915153103,1.0,71
+rfdetr_seg_small,all,Ratblock Chamfer HOLE 48540193,0.8607584604371328,0.9435777435905739,48
+rfdetr_seg_small,all,Rund mutter,0.8962355724356491,0.9940401807171013,102
+rfdetr_seg_small,all,Rund mutter HOLE 11432713,0.8253847049237466,1.0,91
+rfdetr_seg_small,all,bricka,0.9977276416166208,0.9996753773738029,60
+rfdetr_seg_small,camera_640x480,Ihalig bojd kvadrat,0.9119081524778478,0.9972688271194918,144
+rfdetr_seg_small,camera_640x480,Ihalig bojd kvadrat HOLE 15129400,0.7819036484500921,0.9974550578513287,383
+rfdetr_seg_small,camera_640x480,Ratblock Chamfer,0.9491116139956742,1.0,50
+rfdetr_seg_small,camera_640x480,Ratblock Chamfer HOLE 48540193,0.8551985133542791,0.9450120196205123,45
+rfdetr_seg_small,camera_640x480,Rund mutter,0.8924375521040654,1.0,90
+rfdetr_seg_small,camera_640x480,Rund mutter HOLE 11432713,0.81187675313894,1.0,75
+rfdetr_seg_small,camera_640x480,bricka,1.0,1.0,50
+rfdetr_seg_small,phone_photos,Ihalig bojd kvadrat,0.903170124527769,0.9988351776354105,33
+rfdetr_seg_small,phone_photos,Ihalig bojd kvadrat HOLE 15129400,0.8510982565816196,1.0,78
+rfdetr_seg_small,phone_photos,Ratblock Chamfer,0.9786745547619777,1.0,21
+rfdetr_seg_small,phone_photos,Ratblock Chamfer HOLE 48540193,1.0,1.0,3
+rfdetr_seg_small,phone_photos,Rund mutter,0.9428027418126429,0.987052551408987,12
+rfdetr_seg_small,phone_photos,Rund mutter HOLE 11432713,0.8914313409362914,1.0,16
+rfdetr_seg_small,phone_photos,bricka,0.9900990099009901,1.0,10

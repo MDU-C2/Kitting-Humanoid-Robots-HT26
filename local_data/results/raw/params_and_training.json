@@ -1,0 +1,52 @@
+{
+  "parameters": {
+    "_method": "sum of numel() over all model parameters; RF-DETR from the trained checkpoints (rfdetr 1.12.1, model.model.model), YOLO from the trained .pt files and, for medium, from the Ultralytics architecture yaml with nc=7 (Ultralytics 8.4.175)",
+    "rfdetr_seg_nano": 34057593,
+    "rfdetr_seg_small": 34057593,
+    "rfdetr_seg_medium": 35936297,
+    "yolov8n_seg_trained_6_classes": 3264786,
+    "yolov8s_seg_trained_6_classes": 11792418,
+    "yolov8m_seg_architecture_7_classes": 27243701,
+    "yolo26n_seg_trained_6_classes": 3055330,
+    "yolo26s_seg_trained_6_classes": 11438978,
+    "yolo26m_seg_architecture_7_classes": 26980745
+  },
+  "rfdetr_architecture": {
+    "_source": "~/runs/rfdetr_seg_*/training_config.json (model_config) on the Eskilstuna PC",
+    "common": {"encoder": "dinov2_windowed_small", "resolution": 624, "patch_size": 12, "hidden_dim": 256,
+               "out_feature_indexes": [3, 6, 9, 12], "projector_scale": ["P4"], "segmentation_head": true,
+               "mask_downsample_ratio": 4},
+    "rfdetr_seg_nano": {"num_windows": 1, "dec_layers": 4, "num_queries": 100},
+    "rfdetr_seg_small": {"num_windows": 2, "dec_layers": 4, "num_queries": 100},
+    "rfdetr_seg_medium": {"num_windows": 2, "dec_layers": 5, "num_queries": 200}
+  },
+  "rfdetr_training": {
+    "_source": "~/runs/rfdetr_seg_*/training_config.json (train_config), metrics.csv and TensorBoard event times, Eskilstuna PC",
+    "dataset": "Roboflow KARIS v11 (COCO segmentation), 7 classes, 568 train / 164 valid / 81 test",
+    "dataset_dir": "/home/xrs01/dataset/KARIS.v11i.coco-segmentation",
+    "script": "/home/xrs01/train_rf_detr.py",
+    "pretrain_weights": "rf-detr-seg-{nano,small,medium}.pt (COCO)",
+    "epochs": 50, "early_stopping": true, "early_stopping_patience": 20,
+    "batch_size": 4, "grad_accum_steps": 4, "effective_batch": 16,
+    "optimizer": "adamw", "lr": 0.0001, "lr_encoder": 0.00015, "lr_vit_layer_decay": 0.8,
+    "weight_decay": 0.0001, "lr_scheduler": "cosine", "warmup_epochs": 0.0, "clip_max_norm": 0.1,
+    "use_ema": true, "ema_decay": 0.993, "amp_dtype": "auto",
+    "multi_scale": "per-batch", "expanded_scales": true, "scale_jitter": true, "square_resize_div_64": true,
+    "seed": 0, "devices": 1, "gpu": "RTX 5090",
+    "saved_model": "checkpoint_best_total.pth (best epoch by validation mAP)",
+    "runs": {
+      "rfdetr_seg_nano":   {"date": "2026-11-11", "start": "12:38", "end": "13:09", "minutes": 30.5,
+                            "best_val_segm_map50_95": 0.8509, "best_epoch": 48},
+      "rfdetr_seg_small":  {"date": "2026-11-11", "start": "13:09", "end": "13:41", "minutes": 31.5,
+                            "best_val_segm_map50_95": 0.8478, "best_epoch": 48},
+      "rfdetr_seg_medium": {"date": "2026-11-11", "start": "13:41", "end": "14:16", "minutes": 35.3,
+                            "best_val_segm_map50_95": 0.8447, "best_epoch": 43}
+    },
+    "note": "each run folder also holds 1-9 min trial runs on a smoke_subset from the same morning; not part of the training time"
+  },
+  "weights_md5": {
+    "rfdetr_seg_nano.pth": "e3f9e26e79fa4e0f43f8f7e8ca848cf1",
+    "rfdetr_seg_small.pth": "7487c5a505d355e256311a362c1c5e65",
+    "rfdetr_seg_medium.pth": "5542eb5c133a8e42b388e7eb9b51e520"
+  }
+}

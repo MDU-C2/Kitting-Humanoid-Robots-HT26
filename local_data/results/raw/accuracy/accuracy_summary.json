@@ -1,0 +1,284 @@
+{
+ "rfdetr_seg_medium": {
+  "n_detections": 10615,
+  "unmapped_detections": 83,
+  "all": {
+   "n_images": 81,
+   "mask_map50_95": 0.8919515002157691,
+   "mask_map50": 0.9901946376881615,
+   "box_map50_95": 0.9127889367737163,
+   "box_map50": 0.9901946376881615,
+   "precision@0.5": 0.9950149551345963,
+   "recall@0.5": 0.9881188118811881,
+   "tp": 998,
+   "fp": 5,
+   "fn": 12,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.907893336325336,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7941437896854961,
+    "Ratblock Chamfer": 0.9533326284332803,
+    "Ratblock Chamfer HOLE 48540193": 0.8609438457989821,
+    "Rund mutter": 0.9037428353966883,
+    "Rund mutter HOLE 11432713": 0.8246703159382304,
+    "bricka": 0.9989337499323704
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9898489848984899,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9986594415409712,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9481535805422364,
+    "Rund mutter": 0.9956743247140252,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 0.9990261321214086
+   }
+  },
+  "camera_640x480": {
+   "n_images": 51,
+   "mask_map50_95": 0.88495772013831,
+   "mask_map50": 0.9912768305302984,
+   "box_map50_95": 0.9060227247951144,
+   "box_map50": 0.9912768305302984,
+   "precision@0.5": 0.9963855421686747,
+   "recall@0.5": 0.98805256869773,
+   "tp": 827,
+   "fp": 3,
+   "fn": 10,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9082277660992186,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7774297290147464,
+    "Ratblock Chamfer": 0.9440096506564131,
+    "Ratblock Chamfer HOLE 48540193": 0.8550103349603412,
+    "Rund mutter": 0.9021696815185176,
+    "Rund mutter HOLE 11432713": 0.8082451528404626,
+    "bricka": 0.9996117258784702
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.993229540345339,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9982084653933224,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9478880820949568,
+    "Rund mutter": 1.0,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 0.9996117258784702
+   }
+  },
+  "phone_photos": {
+   "n_images": 30,
+   "mask_map50_95": 0.9438178280154115,
+   "mask_map50": 0.9998335968050587,
+   "box_map50_95": 0.9515642725424487,
+   "box_map50": 0.9998335968050587,
+   "precision@0.5": 0.9884393063583815,
+   "recall@0.5": 0.9884393063583815,
+   "tp": 171,
+   "fp": 2,
+   "fn": 2,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9243242990265412,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.8711832324977382,
+    "Ratblock Chamfer": 0.9731644593030732,
+    "Ratblock Chamfer HOLE 48540193": 1.0,
+    "Rund mutter": 0.9487623762376237,
+    "Rund mutter HOLE 11432713": 0.890940594059406,
+    "bricka": 0.9983498349834983
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9988351776354105,
+    "Ihalig bojd kvadrat HOLE 15129400": 1.0,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 1.0,
+    "Rund mutter": 1.0,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 1.0
+   }
+  }
+ },
+ "rfdetr_seg_nano": {
+  "n_detections": 6599,
+  "unmapped_detections": 79,
+  "all": {
+   "n_images": 81,
+   "mask_map50_95": 0.8897112358267762,
+   "mask_map50": 0.9902749009351133,
+   "box_map50_95": 0.9144215022681066,
+   "box_map50": 0.9902749009351133,
+   "precision@0.5": 0.9940119760479041,
+   "recall@0.5": 0.9861386138613861,
+   "tp": 996,
+   "fp": 6,
+   "fn": 14,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9077551674720505,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7839134430846,
+    "Ratblock Chamfer": 0.9631881713359668,
+    "Ratblock Chamfer HOLE 48540193": 0.8605861027123886,
+    "Rund mutter": 0.9000363153179919,
+    "Rund mutter HOLE 11432713": 0.8147594391583479,
+    "bricka": 0.9977400117060887
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9935769394463622,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9985511942166063,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9477557752812409,
+    "Rund mutter": 0.9997116216476017,
+    "Rund mutter HOLE 11432713": 0.992978021206376,
+    "bricka": 0.9993507547476057
+   }
+  },
+  "camera_640x480": {
+   "n_images": 51,
+   "mask_map50_95": 0.883903527042513,
+   "mask_map50": 0.9915366502065824,
+   "box_map50_95": 0.9087793180072404,
+   "box_map50": 0.9915366502065824,
+   "precision@0.5": 0.9951807228915662,
+   "recall@0.5": 0.986857825567503,
+   "tp": 826,
+   "fp": 4,
+   "fn": 11,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9061872667595998,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7724673755164421,
+    "Ratblock Chamfer": 0.957354419569094,
+    "Ratblock Chamfer HOLE 48540193": 0.857211908989198,
+    "Rund mutter": 0.8931793084320895,
+    "Rund mutter HOLE 11432713": 0.8013126841526971,
+    "bricka": 0.9996117258784702
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9943596017714681,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9979903548236043,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9487948689725346,
+    "Rund mutter": 1.0,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 0.9996117258784702
+   }
+  },
+  "phone_photos": {
+   "n_images": 30,
+   "mask_map50_95": 0.9323363491433613,
+   "mask_map50": 0.9978533987852567,
+   "box_map50_95": 0.9446005903727334,
+   "box_map50": 0.9978533987852567,
+   "precision@0.5": 0.9883720930232558,
+   "recall@0.5": 0.9826589595375722,
+   "tp": 170,
+   "fp": 2,
+   "fn": 3,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9190684431467205,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.8417412254164091,
+    "Ratblock Chamfer": 0.9783435486405783,
+    "Ratblock Chamfer HOLE 48540193": 0.9663366336633663,
+    "Rund mutter": 0.9449973944762897,
+    "Rund mutter HOLE 11432713": 0.8842904290429044,
+    "bricka": 0.9915767696172603
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9988351776354105,
+    "Ihalig bojd kvadrat HOLE 15129400": 1.0,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 1.0,
+    "Rund mutter": 1.0,
+    "Rund mutter HOLE 11432713": 0.9861386138613859,
+    "bricka": 1.0
+   }
+  }
+ },
+ "rfdetr_seg_small": {
+  "n_detections": 6488,
+  "unmapped_detections": 94,
+  "all": {
+   "n_images": 81,
+   "mask_map50_95": 0.8917553195860651,
+   "mask_map50": 0.9902376773826065,
+   "box_map50_95": 0.9115589349233131,
+   "box_map50": 0.9902376773826065,
+   "precision@0.5": 0.9930209371884346,
+   "recall@0.5": 0.9861386138613861,
+   "tp": 996,
+   "fp": 7,
+   "fn": 14,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9088498415726415,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7938341009635623,
+    "Ratblock Chamfer": 0.959496915153103,
+    "Ratblock Chamfer HOLE 48540193": 0.8607584604371328,
+    "Rund mutter": 0.8962355724356491,
+    "Rund mutter HOLE 11432713": 0.8253847049237466,
+    "bricka": 0.9977276416166208
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.996391273742759,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9979791662540086,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9435777435905739,
+    "Rund mutter": 0.9940401807171013,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 0.9996753773738029
+   }
+  },
+  "camera_640x480": {
+   "n_images": 51,
+   "mask_map50_95": 0.8860623190744141,
+   "mask_map50": 0.9913908435130476,
+   "box_map50_95": 0.9055479919641661,
+   "box_map50": 0.9913908435130476,
+   "precision@0.5": 0.9939831528279182,
+   "recall@0.5": 0.986857825567503,
+   "tp": 826,
+   "fp": 5,
+   "fn": 11,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.9119081524778478,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.7819036484500921,
+    "Ratblock Chamfer": 0.9491116139956742,
+    "Ratblock Chamfer HOLE 48540193": 0.8551985133542791,
+    "Rund mutter": 0.8924375521040654,
+    "Rund mutter HOLE 11432713": 0.81187675313894,
+    "bricka": 1.0
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9972688271194918,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.9974550578513287,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 0.9450120196205123,
+    "Rund mutter": 1.0,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 1.0
+   }
+  },
+  "phone_photos": {
+   "n_images": 30,
+   "mask_map50_95": 0.9367537183601845,
+   "mask_map50": 0.9979839612920569,
+   "box_map50_95": 0.9445148018152718,
+   "box_map50": 0.9979839612920569,
+   "precision@0.5": 0.9883720930232558,
+   "recall@0.5": 0.9826589595375722,
+   "tp": 170,
+   "fp": 2,
+   "fn": 3,
+   "mask_ap50_95_per_class": {
+    "Ihalig bojd kvadrat": 0.903170124527769,
+    "Ihalig bojd kvadrat HOLE 15129400": 0.8510982565816196,
+    "Ratblock Chamfer": 0.9786745547619777,
+    "Ratblock Chamfer HOLE 48540193": 1.0,
+    "Rund mutter": 0.9428027418126429,
+    "Rund mutter HOLE 11432713": 0.8914313409362914,
+    "bricka": 0.9900990099009901
+   },
+   "mask_ap50_per_class": {
+    "Ihalig bojd kvadrat": 0.9988351776354105,
+    "Ihalig bojd kvadrat HOLE 15129400": 1.0,
+    "Ratblock Chamfer": 1.0,
+    "Ratblock Chamfer HOLE 48540193": 1.0,
+    "Rund mutter": 0.987052551408987,
+    "Rund mutter HOLE 11432713": 1.0,
+    "bricka": 1.0
+   }
+  }
+ }
+}
