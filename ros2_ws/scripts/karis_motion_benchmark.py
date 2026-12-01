@@ -73,6 +73,31 @@ class Benchmark:
             require_objects=False, **karis.motion_error_kwargs(args))
         self.group = f'{args.arm}_arm'
         self.counts = {'executed': 0, 'skipped': 0, 'failed': 0}
+        self.auto_moves = 0
+
+    def auto_or_ask(self, prompt, trajectory):
+        """--auto-execute: move without typing only if the plan is a short,
+        direct joint path; anything else falls back to the typed prompt."""
+        if not self.args.auto_execute:
+            return ask(prompt)
+        jt = trajectory.joint_trajectory
+        points = [(tuple(p.positions),
+                   p.time_from_start.sec + p.time_from_start.nanosec * 1e-9)
+                  for p in jt.points]
+        problems = stages.direct_path_problems(
+            tuple(jt.joint_names), points, max_detour_rad=self.args.auto_max_detour,
+            max_duration_s=self.args.auto_max_duration)
+        if problems:
+            print('AUTO-EXECUTE HELD: plan is not a short direct motion:')
+            for reason in problems:
+                print(f'  - {reason}')
+            return ask(prompt)
+        duration = points[-1][1]
+        print(f'AUTO: direct path, {duration:.1f} s. Moving in {self.args.auto_delay:.0f} s '
+              '(Ctrl-C to stop the benchmark; physical stop if the arm is moving).')
+        time.sleep(self.args.auto_delay)
+        self.auto_moves += 1
+        return 'execute'
 
     def show(self, trajectory, measured):
         display = DisplayTrajectory()
@@ -93,7 +118,8 @@ class Benchmark:
         measured = self.planner.measured_state()
         trajectory = self.planner.plan_named_pose(self.group, HOME)
         self.show(trajectory, measured)
-        answer = ask(f'Return {self.args.arm} arm to {HOME}? Review RViz first')
+        answer = self.auto_or_ask(f'Return {self.args.arm} arm to {HOME}? Review RViz first',
+                                  trajectory)
         if answer == 'quit':
             return False
         if answer == 'skip':
@@ -148,7 +174,8 @@ class Benchmark:
                     print(f"PLAN FAILED for {target['id']}: {exc}")
                     self.counts['failed'] += 1
                     continue
-                answer = ask(f"Move to {target['id']}? Review RViz first")
+                answer = self.auto_or_ask(f"Move to {target['id']}? Review RViz first",
+                                          self.planner.plan.trajectory)
                 if answer == 'quit':
                     self.planner.plan = None
                     return self.finish(quit_early=True)
@@ -172,7 +199,8 @@ class Benchmark:
     def finish(self, quit_early=False):
         print(f"\nBenchmark {'stopped' if quit_early else 'finished'}: "
               f"{self.counts['executed']} executed, {self.counts['skipped']} skipped, "
-              f"{self.counts['failed']} failed/aborted.")
+              f"{self.counts['failed']} failed/aborted"
+              f"{f', {self.auto_moves} moves auto-executed' if self.args.auto_execute else ''}.")
         if self.planner.stage_recorder is not None:
             print('Analyse with:\n  python3 /workspace/scripts/karis_error_report.py '
                   f'{self.planner.stage_recorder.csv_path}')
@@ -195,6 +223,15 @@ def main():
     parser.add_argument('--max-plan-age', type=float, default=90.0)
     parser.add_argument('--max-start-error', type=float, default=0.06)
     parser.add_argument('--home-at-end', action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument('--auto-execute', action='store_true',
+                        help='Move without typing when the plan is a short direct joint path; '
+                             'other plans still ask. Someone must stand at the robot.')
+    parser.add_argument('--auto-max-detour', type=float, default=0.10,
+                        help='rad a joint may leave its start/goal range (auto only)')
+    parser.add_argument('--auto-max-duration', type=float, default=15.0,
+                        help='s a plan may last to auto-execute')
+    parser.add_argument('--auto-delay', type=float, default=3.0,
+                        help='s between showing the plan and moving (auto only)')
     karis.add_motion_error_arguments(parser)
     args = parser.parse_args()
     karis.validate_motion_error_arguments(parser, args)
@@ -212,8 +249,25 @@ def main():
         stages.load_targets(args.targets, args.arm, args.only)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    for name, low, high in (('auto_max_detour', 0.0, 0.3), ('auto_max_duration', 1.0, 30.0),
+                            ('auto_delay', 1.0, 10.0)):
+        value = getattr(args, name)
+        if not math.isfinite(value) or not low <= value <= high:
+            parser.error(f'--{name.replace("_", "-")} must be in [{low}, {high}]')
     karis.print_motion_error_configuration(args)
-    print('Every motion (home and target) needs a typed execute. Keep the physical stop ready.')
+    if args.auto_execute:
+        print('AUTO-EXECUTE: direct plans move without typing '
+              f'(detour <= {args.auto_max_detour:.2f} rad, <= {args.auto_max_duration:.0f} s, '
+              f'{args.auto_delay:.0f} s delay). Other plans still ask.')
+        try:
+            confirm = input('Someone at the robot with the physical stop? Type auto to continue: ')
+        except EOFError:
+            confirm = ''
+        if confirm.strip().lower() != 'auto':
+            print('Not confirmed; stopping.')
+            return 1
+    else:
+        print('Every motion (home and target) needs a typed execute. Keep the physical stop ready.')
 
     benchmark = None
     try:

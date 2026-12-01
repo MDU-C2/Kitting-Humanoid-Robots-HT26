@@ -156,6 +156,40 @@ def ik_target_xyz(desired_xyz, bias_mm):
     return tuple(float(p) - b / 1000.0 for p, b in zip(desired_xyz, bias_mm))
 
 
+def direct_path_problems(joint_names, points, max_detour_rad=0.10, max_duration_s=15.0,
+                         max_joint_travel_rad=1.6):
+    """Return a list of reasons why a planned joint path is NOT a short, direct
+    motion (empty list = direct). Used to gate --auto-execute.
+
+    points: sequence of (positions, time_from_start_s). Each joint must stay
+    inside the box spanned by its start and goal value plus max_detour_rad,
+    no joint may travel more than max_joint_travel_rad start->goal, and the
+    whole motion must finish within max_duration_s.
+    """
+    if not points or len(points) < 2:
+        return ['plan has fewer than 2 points']
+    problems = []
+    duration = float(points[-1][1])
+    if not math.isfinite(duration) or duration <= 0.0 or duration > max_duration_s:
+        problems.append(f'duration {duration:.1f} s (limit {max_duration_s:.1f} s)')
+    start, goal = points[0][0], points[-1][0]
+    for index, name in enumerate(joint_names):
+        values = [float(p[0][index]) for p in points]
+        if not all(math.isfinite(v) for v in values):
+            problems.append(f'{name}: non-finite position')
+            continue
+        low = min(start[index], goal[index])
+        high = max(start[index], goal[index])
+        detour = max(low - min(values), max(values) - high, 0.0)
+        if detour > max_detour_rad:
+            problems.append(f'{name}: detour {detour:.3f} rad outside start/goal '
+                            f'(limit {max_detour_rad:.3f})')
+        travel = abs(goal[index] - start[index])
+        if travel > max_joint_travel_rad:
+            problems.append(f'{name}: travel {travel:.2f} rad (limit {max_joint_travel_rad:.2f})')
+    return problems
+
+
 # ------------------------------------------------------------ action stages
 
 def arm_joints_from_action_q(q14, arm):

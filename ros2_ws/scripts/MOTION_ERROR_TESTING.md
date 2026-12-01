@@ -102,6 +102,13 @@ rows yet; the benchmark does not depend on it.
 3. Each target costs about two approvals (home + target). 7 targets × 2
    repeats ≈ 28 typed `execute`. Use `--only right_center,right_far` or
    `--repeats 1` for a short first try.
+4. Repeat rounds on already-executed targets can add `--auto-execute`. A
+   plan then moves after a 3 s delay without typing, but only if it is a
+   direct joint path: no joint leaves its start/goal range by more than
+   0.10 rad, no joint travels more than 1.6 rad, and the plan lasts at most
+   15 s. Any other plan prints why and asks as usual. The run asks once for
+   `auto` to confirm someone is at the robot with the physical stop.
+   Ctrl-C stops the benchmark (not a moving arm).
 
 ## Rounds (one change each, same targets)
 
