@@ -138,13 +138,19 @@ bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r2_hol
 G1_GOAL_CHECK_MODE=wrist G1_WRIST_CORRECTION_MODE=execute \
 G1_WRIST_CORRECTION_OPERATOR_ACK=G1_WRIST_CORRECTION_SUPERVISED \
 G1_WRIST_POS_TOL_M=0.002 G1_WRIST_ROT_TOL_DEG=1.0 G1_SUCCESS_HOLD_MODE=target \
-bash /workspace/scripts/run_g1.sh
+G1_MOVEIT_GOAL_MARGIN_S=30 bash /workspace/scripts/run_g1.sh
 bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r3_correct2mm --repeats 2 \
   --goal-joint-tolerance 0.001
 ```
 Note: with a 2 mm band the success check itself becomes stricter, so goals
 that previously succeeded inside 5 mm now enter correction (or abort if it
 stalls). Watch the outcome counts in the report.
+Correction runs inside the action after the trajectory (also for home
+moves), so MoveIt needs `G1_MOVEIT_GOAL_MARGIN_S=30`; with the default 3 s
+it cancels with TIMED_OUT (-6) during the second or third pass. Setting the
+parameter at runtime does not help: MoveIt reads it only at startup. Targets
+at the edge of the workspace (e.g. `right_far`) can abort with "Correction
+too close to a URDF joint bound"; that is the safety limit working.
 
 **r4_bias: constant offset, only if a significant bias remains**
 ```bash
