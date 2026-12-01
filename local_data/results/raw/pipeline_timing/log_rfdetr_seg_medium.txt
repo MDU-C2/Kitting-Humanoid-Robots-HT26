@@ -1,0 +1,123 @@
+KARIS ROS 2 Humble [perception]: ROS_DOMAIN_ID=42, CycloneDDS on none on 192.168.123.x found: DDS picks one (only tests on this computer will work)
+  Note: small network receive buffers; camera frames may be dropped. On the host (not in a container):
+        sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=8388608
+KARIS ROS 2 Humble [perception]: ROS_DOMAIN_ID=42, CycloneDDS on none on 192.168.123.x found: DDS picks one (only tests on this computer will work)
+  Note: small network receive buffers; camera frames may be dropped. On the host (not in a container):
+        sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=8388608
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-12-01-11-43-48-629993-XRS01-PC01-1992
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [pose_estimator-1]: process started with pid [1993]
+[INFO] [static_transform_publisher-2]: process started with pid [1995]
+[INFO] [web_view-3]: process started with pid [1997]
+[INFO] [camera_player-4]: process started with pid [1999]
+[static_transform_publisher-2] [INFO] [1796125428.647622703] [karis_camera_mount]: Spinning until stopped - publishing transform
+[static_transform_publisher-2] translation: ('0.000000', '0.015000', '0.000000')
+[static_transform_publisher-2] rotation: ('-0.500000', '0.500000', '-0.500000', '0.500000')
+[static_transform_publisher-2] from 'd435_link' to 'head_camera_color_optical_frame'
+[web_view-3] [INFO] [1796125428.757101417] [karis_web_view]: web view on http://0.0.0.0:8081/ for ['/karis/viz/annotated/compressed', '/karis/viz/masks/compressed', '/g1/head_camera/color/image_raw/compressed'] (open htt
+p://<this computer's address>:8081/)
+[camera_player-4] [INFO] [1796125428.760608458] [karis_camera_player]: Playing /home/xrs01/perception_pipeline/local_data/videos/test_video.reindexed.bag on /g1/head_camera/...
+[pose_estimator-1] [INFO] [1796125428.770308964] [karis_pose_estimator]: KARIS data folder: /home/xrs01/perception_pipeline/local_data
+[pose_estimator-1] Using model: rfdetr_seg_medium.pth (RF-DETR)
+[pose_estimator-1]   Starting the RF-DETR helper with /opt/rfdetr-venv/bin/python (log: /tmp/karis_rfdetr_server.log)...
+[pose_estimator-1]   RF-DETR helper ready after 3 s
+[pose_estimator-1]   RF-DETR (RFDETRSegMedium, rfdetr ?): 7 classes, masks
+[pose_estimator-1]   Class names: ['Ihalig bojd kvadrat', 'Ihalig bojd kvadrat HOLE 15129400', 'Ratblock Chamfer', 'Ratblock Chamfer HOLE 48540193', 'Rund mutter', 'Rund mutter HOLE 11432713', 'bricka']
+[pose_estimator-1] [INFO] [1796125431.775842871] [karis_pose_estimator]: Detector input size: set by the RF-DETR model itself
+[pose_estimator-1] [INFO] [1796125431.784370396] [karis_pose_estimator]: tray 'bricka': slot layout /home/xrs01/perception_pipeline/local_data/tray_layout.yaml (13 slots, 8 two-hole places, 350 x 250 mm)
+[pose_estimator-1] [INFO] [1796125431.922060403] [karis_pose_estimator]:   Rund mutter: 11432713.stl -> Isaac ROS FoundationPose (drift check: 896 of 896 triangles)
+[pose_estimator-1] [INFO] [1796125431.952255811] [karis_pose_estimator]:   Ihalig bojd kvadrat: 15129400.stl -> Isaac ROS FoundationPose (drift check: 4709 of 4709 triangles)
+[pose_estimator-1] [INFO] [1796125431.954445954] [karis_pose_estimator]:   Ratblock Chamfer: 4850193.stl -> Isaac ROS FoundationPose (drift check: 540 of 540 triangles)
+[pose_estimator-1] [INFO] [1796125432.381086252] [karis_pose_estimator]: Model rfdetr_seg_medium.pth (RF-DETR), FoundationPose: isaac, meshes for: ['Ihalig bojd kvadrat', 'Ratblock Chamfer', 'Rund mutter'], tray 'bricka'
+ from its slots; confidence {vision.CONFIDENCE}, detector every 5 frames, classes tracked one after another
+[pose_estimator-1] [INFO] [1796125432.385212902] [karis_pose_estimator]: Waiting for the camera: /g1/head_camera/color/image_raw/compressed (CompressedImage), /g1/head_camera/aligned_depth_to_color/image_raw/compressedDe
+pth (CompressedImage), /g1/head_camera/color/camera_info
+[pose_estimator-1] [INFO] [1796125432.397571463] [karis_pose_estimator]: Camera 640x480: fx=605.3 cx=306.6 cy=247.6, frame 'head_camera_color_optical_frame'
+[pose_estimator-1] /usr/local/lib/python3.10/dist-packages/torch/cuda/__init__.py:230: UserWarning:
+[pose_estimator-1] NVIDIA GeForce RTX 5090 with CUDA capability sm_120 is not compatible with the current PyTorch installation.
+[pose_estimator-1] The current PyTorch install supports CUDA capabilities sm_50 sm_60 sm_70 sm_75 sm_80 sm_86 sm_90.
+[pose_estimator-1] If you want to use the NVIDIA GeForce RTX 5090 GPU with PyTorch, please check the instructions at https://pytorch.org/get-started/locally/
+[pose_estimator-1]
+[pose_estimator-1]   warnings.warn(
+[pose_estimator-1] [WARN] [1796125434.180696470] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125442.445374567] [karis_pose_estimator]: 6.9 frames/s processed, 37 older frames skipped, 6 parts tracked, last: track 71 ms
+[pose_estimator-1] [INFO] [1796125452.602060025] [karis_pose_estimator]: 7.7 frames/s processed, 40 older frames skipped, 6 parts tracked, last: track 219 ms
+[pose_estimator-1] [INFO] [1796125462.618336473] [karis_pose_estimator]: 7.6 frames/s processed, 40 older frames skipped, 6 parts tracked, last: track 73 ms
+[pose_estimator-1] [WARN] [1796125464.334965187] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125472.625776162] [karis_pose_estimator]: 8.1 frames/s processed, 41 older frames skipped, 6 parts tracked, last: track 76 ms
+[pose_estimator-1] [INFO] [1796125482.712419007] [karis_pose_estimator]: 7.9 frames/s processed, 41 older frames skipped, 6 parts tracked, last: track 184 ms
+[pose_estimator-1] [INFO] [1796125492.879771345] [karis_pose_estimator]: 8.2 frames/s processed, 36 older frames skipped, 6 parts tracked, last: track 232 ms
+[pose_estimator-1] [WARN] [1796125494.361635548] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125502.965385769] [karis_pose_estimator]: 7.9 frames/s processed, 35 older frames skipped, 4 parts tracked, last: track 251 ms
+[pose_estimator-1] [INFO] [1796125513.078387128] [karis_pose_estimator]: 8.0 frames/s processed, 36 older frames skipped, 6 parts tracked, last: track 190 ms
+[pose_estimator-1] [INFO] [1796125523.153076696] [karis_pose_estimator]: 8.4 frames/s processed, 32 older frames skipped, 6 parts tracked, last: track 69 ms
+[pose_estimator-1] [WARN] [1796125524.519763011] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125533.325926400] [karis_pose_estimator]: 7.8 frames/s processed, 39 older frames skipped, 5 parts tracked, last: track 201 ms
+[pose_estimator-1] [INFO] [1796125543.541003749] [karis_pose_estimator]: 7.8 frames/s processed, 35 older frames skipped, 6 parts tracked, last: track 252 ms
+[pose_estimator-1] [INFO] [1796125553.613928678] [karis_pose_estimator]: 7.9 frames/s processed, 41 older frames skipped, 5 parts tracked, last: track 173 ms
+[pose_estimator-1] [WARN] [1796125554.714743579] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125563.944624697] [karis_pose_estimator]: 7.6 frames/s processed, 32 older frames skipped, 6 parts tracked, last: detect+register 387 ms
+[pose_estimator-1] [INFO] [1796125574.035356093] [karis_pose_estimator]: 7.9 frames/s processed, 33 older frames skipped, 6 parts tracked, last: detect+track 102 ms
+[pose_estimator-1] [INFO] [1796125584.059602597] [karis_pose_estimator]: 7.7 frames/s processed, 37 older frames skipped, 6 parts tracked, last: track 71 ms
+[pose_estimator-1] [WARN] [1796125584.783304910] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+[pose_estimator-1] [INFO] [1796125594.335131111] [karis_pose_estimator]: 8.1 frames/s processed, 35 older frames skipped, 6 parts tracked, last: detect+register 369 ms
+[pose_estimator-1] [INFO] [1796125604.398520821] [karis_pose_estimator]: 8.8 frames/s processed, 34 older frames skipped, 5 parts tracked, last: track 59 ms
+[pose_estimator-1] [INFO] [1796125614.420377154] [karis_pose_estimator]: 8.0 frames/s processed, 36 older frames skipped, 6 parts tracked, last: track 71 ms
+[pose_estimator-1] [WARN] [1796125614.852084237] [karis_pose_estimator]: No TF pelvis <- head_camera_color_optical_frame yet ("pelvis" passed to lookupTransform argument target_frame does not exist. ). /karis/object_pose
+s_base starts when the robot's TF arrives: start_cam_both.sh on the robot (start_head_camera.sh --tf), or the MoveIt stack (run_g1.sh).
+^C[WARNING] [launch]: user interrupted with ctrl-c (SIGINT)
+[static_transform_publisher-2] [INFO] [1796125623.362575088] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[pose_estimator-1]
+[pose_estimator-1] Timing over 1508 frames (ms, GPU-synchronised):
+[pose_estimator-1]   Detector per detection frame mean    26.4  median    26.1  min    20.2  max    41.3
+[pose_estimator-1]   Register per object          mean   244.3  median   287.0  min   184.6  max   291.7   (42 registrations)
+[pose_estimator-1]   Track per object             mean    17.7  median    11.6  min     8.0  max   266.0
+[pose_estimator-1]   Frame, tracking only         mean   107.4  median    72.4  min    35.9  max   488.3
+[pose_estimator-1]   Frame, all                   mean   113.0  median    73.9  min    35.9  max  1169.7
+[pose_estimator-1]   -> tracking rate: 13.8 frames/s with 6 parts
+[pose_estimator-1]   Registrations: 26 new parts, 16 re-registered (lost or drifted); dropped 20 tracks
+[pose_estimator-1]
+[pose_estimator-1] Pose jitter per track (spread over all its frames; only meaningful if the camera and the part did not move):
+[pose_estimator-1]   track                      frames     pos std x/y/z [mm]  rot RMS [deg]
+[pose_estimator-1]   Ihalig bojd kvadrat_1         530     0.7    0.9    6.2           2.8
+[pose_estimator-1]   Ihalig bojd kvadrat_2        1508     0.7    0.5    0.9           2.2
+[pose_estimator-1]   Ihalig bojd kvadrat_3         555     1.8    1.1    7.1           4.2
+[pose_estimator-1]   Ratblock Chamfer_1            530     1.6   14.3    8.9          60.4
+[pose_estimator-1]   Rund mutter_1                 530     1.0    0.6    2.5          33.2
+[pose_estimator-1]   Rund mutter_2                 420     1.1    3.9    4.1          28.3
+[pose_estimator-1]   bricka_1                     1508     0.5    0.2    0.5           0.3
+[pose_estimator-1]   Rund mutter_3                  20     2.0    3.0    2.0          15.7
+[pose_estimator-1]   Rund mutter_4                 110     0.5    1.4    1.4          31.1
+[pose_estimator-1]   Rund mutter_5                  45     2.4    1.8    8.9          23.1
+[pose_estimator-1]   Ratblock Chamfer_2             30     4.0    1.4   12.2          10.6
+[pose_estimator-1]   Rund mutter_6                 475     4.0   16.9   15.7          89.2
+[pose_estimator-1]   Ihalig bojd kvadrat_4         375     1.6    1.3    4.5          34.6
+[pose_estimator-1]   Ihalig bojd kvadrat_5         214     1.1    1.4    1.4           5.1
+[pose_estimator-1]   Rund mutter_7                  50     0.9    1.9    8.9           4.5
+[pose_estimator-1]   Ratblock Chamfer_3             45     3.2    2.5    8.0          15.1
+[pose_estimator-1]   Ratblock Chamfer_4             15     2.1    1.8    6.4           9.0
+[pose_estimator-1]   Rund mutter_8                 340     0.3    0.7    5.2          95.5
+[pose_estimator-1]   Ratblock Chamfer_5            555    89.7   62.1   49.8         105.6
+[pose_estimator-1]   Ihalig bojd kvadrat_6         191     2.2    0.6    1.4           3.8
+[pose_estimator-1]   Ihalig bojd kvadrat_7         513     3.3    5.3   26.3          17.7
+[pose_estimator-1]   Rund mutter_9                 483    14.7    3.4    3.0         132.4
+[pose_estimator-1]   Rund mutter_10                 95     3.6    4.2   10.1          35.1
+[pose_estimator-1]   Ihalig bojd kvadrat_8         418     6.1   28.7   17.6          75.6
+[pose_estimator-1]   Rund mutter_11                150     2.1    3.5    6.8          59.3
+[pose_estimator-1]   Ratblock Chamfer_6            238     0.6    1.5    1.4           4.6
+[pose_estimator-1]   Rund mutter_12                143     0.6    0.4    0.7          60.1
+[pose_estimator-1] Isaac helper per call: median 11.0 ms, max 289.2 ms (8614 calls)
+[INFO] [static_transform_publisher-2]: process has finished cleanly [pid 1995]
+[INFO] [web_view-3]: process has finished cleanly [pid 1997]
+[INFO] [camera_player-4]: process has finished cleanly [pid 1999]
+[INFO] [pose_estimator-1]: process has finished cleanly [pid 1993]
+KARIS ROS 2 Humble [perception]: ROS_DOMAIN_ID=42, CycloneDDS on none on 192.168.123.x found: DDS picks one (only tests on this computer will work)
+  Note: small network receive buffers; camera frames may be dropped. On the host (not in a container):
+        sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=8388608
+root@XRS01-PC01:/home/xrs01/perception_pipeline/local_data#

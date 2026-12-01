@@ -1,0 +1,109 @@
+[12:26:56] stopping the live perception (robot camera and bridges keep running)
+[12:27:07] starting helper (all 3 classes) + perception on the video, ROS domain 42 (warm-up model: small)
+    isaac launch: 1   fp_bridge: 1   perception launch: 1
+[12:27:24] warm-up: waiting until 3+ parts are tracked, then 2 more minutes (first registration ~50 s per class)
+[12:28:14]   3+ parts tracked: 0.0 frames/s processed, 4 older frames skipped, 6 parts tracked, last: detect+register 5108 ms
+[12:30:14] warm-up done: 8.6 frames/s processed, 36 older frames skipped, 6 parts tracked, last: track 69 ms
+[12:32:15]   still running after 2 min (launch 0
+0, player 0
+0, rfdetr helper 0
+0): stopping them
+[12:32:29]   stopped: launch 0
+0, player 0
+0, rfdetr helper 0
+0
+[12:32:29] === rfdetr_seg_nano.pth (rfdetr_seg_nano): starting the perception (helper stays warm)
+[12:32:44]   processing: launch 1, player 1, rfdetr helper 1
+[12:32:44]   running 180 s ...
+[12:33:44]   60 s: 7.9 frames/s processed, 41 older frames skipped, 4 parts tracked, last: track 201 ms
+[12:34:44]   120 s: 7.9 frames/s processed, 38 older frames skipped, 5 parts tracked, last: track 235 ms
+[12:35:44]   180 s: 7.8 frames/s processed, 40 older frames skipped, 6 parts tracked, last: detect+track 99 ms
+[12:35:44]   stopping (Ctrl+C) -> summary
+    Timing over 1495 frames (ms, GPU-synchronised):
+      Detector per detection frame mean    29.2  median    29.0  min    21.3  max    44.2
+      Register per object          mean   250.9  median   285.3  min   185.6  max   390.2   (41 registrations)
+      Track per object             mean    17.7  median    11.6  min     8.0  max   305.2
+      Frame, tracking only         mean   107.7  median    72.4  min    36.2  max   539.1
+      Frame, all                   mean   114.0  median    73.7  min    36.2  max  1175.0
+      -> tracking rate: 13.8 frames/s with 6 parts
+      Registrations: 25 new parts, 16 re-registered (lost or drifted); dropped 19 tracks
+[12:37:55]   still running after 2 min (launch 0
+0, player 0
+0, rfdetr helper 0
+0): stopping them
+[12:38:08]   stopped: launch 0
+0, player 0
+0, rfdetr helper 0
+0
+[12:38:08] === rfdetr_seg_small.pth (rfdetr_seg_small): starting the perception (helper stays warm)
+[12:38:23]   processing: launch 1, player 1, rfdetr helper 1
+[12:38:23]   running 180 s ...
+[12:39:23]   60 s: 8.2 frames/s processed, 37 older frames skipped, 5 parts tracked, last: track 59 ms
+[12:40:23]   120 s: 8.0 frames/s processed, 40 older frames skipped, 5 parts tracked, last: track 325 ms
+[12:41:23]   180 s: 7.2 frames/s processed, 40 older frames skipped, 6 parts tracked, last: track 77 ms
+[12:41:23]   stopping (Ctrl+C) -> summary
+    Timing over 1498 frames (ms, GPU-synchronised):
+      Detector per detection frame mean    25.8  median    25.6  min    19.5  max    41.6
+      Register per object          mean   257.7  median   288.6  min   183.7  max   305.7   (40 registrations)
+      Track per object             mean    17.9  median    11.7  min     7.9  max   296.0
+      Frame, tracking only         mean   108.3  median    72.4  min    35.0  max   440.4
+      Frame, all                   mean   114.0  median    74.0  min    35.0  max  1274.9
+      -> tracking rate: 13.8 frames/s with 6 parts
+      Registrations: 29 new parts, 11 re-registered (lost or drifted); dropped 23 tracks
+[12:43:35]   still running after 2 min (launch 0
+0, player 0
+0, rfdetr helper 0
+0): stopping them
+[12:43:48]   stopped: launch 0
+0, player 0
+0, rfdetr helper 0
+0
+[12:43:48] === rfdetr_seg_medium.pth (rfdetr_seg_medium): starting the perception (helper stays warm)
+[12:44:03]   processing: launch 1, player 1, rfdetr helper 1
+[12:44:03]   running 180 s ...
+[12:45:03]   60 s: 7.9 frames/s processed, 35 older frames skipped, 4 parts tracked, last: track 251 ms
+[12:46:03]   120 s: 7.9 frames/s processed, 41 older frames skipped, 5 parts tracked, last: track 173 ms
+[12:47:03]   180 s: 8.0 frames/s processed, 36 older frames skipped, 6 parts tracked, last: track 71 ms
+[12:47:03]   stopping (Ctrl+C) -> summary
+    Timing over 1508 frames (ms, GPU-synchronised):
+      Detector per detection frame mean    26.4  median    26.1  min    20.2  max    41.3
+      Register per object          mean   244.3  median   287.0  min   184.6  max   291.7   (42 registrations)
+      Track per object             mean    17.7  median    11.6  min     8.0  max   266.0
+      Frame, tracking only         mean   107.4  median    72.4  min    35.9  max   488.3
+      Frame, all                   mean   113.0  median    73.9  min    35.9  max  1169.7
+      -> tracking rate: 13.8 frames/s with 6 parts
+      Registrations: 26 new parts, 16 re-registered (lost or drifted); dropped 20 tracks
+[12:49:14]   still running after 2 min (launch 0
+0, player 0
+0, rfdetr helper 0
+0): stopping them
+[12:49:27]   stopped: launch 0
+0, player 0
+0, rfdetr helper 0
+0
+[12:49:27] === rfdetr_seg_nano.pth (rfdetr_seg_nano_run2): starting the perception (helper stays warm)
+[12:49:42]   processing: launch 1, player 1, rfdetr helper 1
+[12:49:42]   running 180 s ...
+[12:50:42]   60 s: 7.4 frames/s processed, 35 older frames skipped, 3 parts tracked, last: track 333 ms
+[12:51:42]   120 s: 7.3 frames/s processed, 39 older frames skipped, 5 parts tracked, last: track 188 ms
+[12:52:42]   180 s: 7.3 frames/s processed, 37 older frames skipped, 6 parts tracked, last: track 74 ms
+[12:52:42]   stopping (Ctrl+C) -> summary
+    Timing over 1464 frames (ms, GPU-synchronised):
+      Detector per detection frame mean    29.1  median    28.8  min    22.1  max    44.8
+      Register per object          mean   254.9  median   288.2  min   184.0  max   389.6   (44 registrations)
+      Track per object             mean    18.1  median    11.7  min     7.5  max   298.9
+      Frame, tracking only         mean   110.0  median    72.9  min    34.7  max   461.3
+      Frame, all                   mean   116.8  median    74.6  min    34.7  max  1170.2
+      -> tracking rate: 13.7 frames/s with 6 parts
+      Registrations: 26 new parts, 18 re-registered (lost or drifted); dropped 20 tracks
+[12:54:54]   still running after 2 min (launch 0
+0, player 0
+0, rfdetr helper 0
+0): stopping them
+[12:55:07]   stopped: launch 0
+0, player 0
+0, rfdetr helper 0
+0
+[12:55:07] starting the live perception again (domain 0, robot camera)
+    isaac launch: 1   fp_bridge: 1   perception launch: 1
+[12:55:35] DONE. logs: local_data/report/pipeline_timing/log_*.txt
