@@ -42,6 +42,8 @@ local_data/models/*
 # report results (docs, scripts, measured data); the raw predictions stay local (~17 MB binary)
 !local_data/results/
 local_data/results/raw/preds/
+local_data/results/raw/preds_yolo/
+local_data/results/raw/preds_yolov8/
 docker/.env.*
 !docker/.env.example
 experiments/*
