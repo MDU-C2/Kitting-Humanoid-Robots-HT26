@@ -1,0 +1,41 @@
+{
+ "model": "yolov8m-seg",
+ "run_dir": "/home/xrs01/runs/yolov8_seg_m",
+ "train_minutes": 4.2,
+ "epochs": 50,
+ "imgsz": 640,
+ "batch": 16,
+ "seed": 0,
+ "augmentation": {
+  "hsv_h": 0.015,
+  "hsv_s": 0.4,
+  "hsv_v": 0.3,
+  "degrees": 15.0,
+  "translate": 0.15,
+  "scale": 0.3,
+  "perspective": 0.0005,
+  "fliplr": 0.2,
+  "flipud": 0.2,
+  "mosaic": 1.0,
+  "mixup": 0.0,
+  "copy_paste": 0.3
+ },
+ "parameters": 27243701,
+ "test": {
+  "mask_map50": 0.9891069046413018,
+  "mask_map50_95": 0.7657050759992362,
+  "box_map50": 0.9967634881769613,
+  "box_map50_95": 0.9142041745906492,
+  "mask_precision": 0.9893687960326106,
+  "mask_recall": 0.9869583311889673,
+  "mask_map50_95_per_class": {
+   "Ihalig bojd kvadrat": 0.8397637317919779,
+   "Ihalig bojd kvadrat HOLE 15129400": 0.6576521766126214,
+   "Ratblock Chamfer": 0.9160025909818854,
+   "Ratblock Chamfer HOLE 48540193": 0.7902477208038985,
+   "Rund mutter": 0.7878721317165553,
+   "Rund mutter HOLE 11432713": 0.5798934131850455,
+   "bricka": 0.7885037669026681
+  }
+ }
+}

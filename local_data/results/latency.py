@@ -2,8 +2,9 @@
 """Report item 1: detector latency per model, measured through the pipeline's own path.
 
 Per frame (one image, batch 1), exactly what the pose estimator calls (vision.detect):
-  inference  = the model's forward pass + its own post-processing; for RF-DETR the helper
-               process measures it between torch.cuda.synchronize() calls (infer_ms)
+  inference  = the model's pre-processing + forward pass + its own post-processing (NMS); for
+               RF-DETR the helper process measures model.predict between torch.cuda.synchronize()
+               calls (infer_ms); for YOLO the sum of Ultralytics' synchronised pre/inference/post
   round trip = for RF-DETR: the rest of the helper call (socket, image and mask transfer)
   cleaning   = vision.clean_mask over all detections of the frame (open/close, largest region,
                hole filling) + the resize / min-area / ROI checks around it
@@ -117,11 +118,15 @@ def main():
                     t0 = time.perf_counter()
                     dets = vision.detect(model, img, tm)
                     total = (time.perf_counter() - t0) * 1000
-                    inf = tm.get("det_inf_ms")
+                    if tm.get("det_pre_ms") is not None:      # YOLO (in-process): pre + forward + post
+                        inf = (tm["det_pre_ms"] or 0) + (tm.get("det_inf_ms") or 0) + (tm.get("det_post_ms") or 0)
+                        rtt = 0.0
+                    else:                                      # RF-DETR: helper's model.predict; rest = socket
+                        inf, rtt = tm.get("det_inf_ms"), tm.get("det_post_ms")
                     rows.append({"model": name, "image": img_name, "rep": rep, "n_dets": len(dets),
-                                 "infer_ms": inf, "roundtrip_ms": tm.get("det_post_ms"),
+                                 "infer_ms": inf, "roundtrip_ms": rtt,
                                  "clean_ms": clean_acc[0],
-                                 "other_ms": total - (inf or 0) - (tm.get("det_post_ms") or 0) - clean_acc[0],
+                                 "other_ms": total - (inf or 0) - (rtt or 0) - clean_acc[0],
                                  "total_ms": total})
             t_end = time.time()
             if hasattr(model, "close"):
