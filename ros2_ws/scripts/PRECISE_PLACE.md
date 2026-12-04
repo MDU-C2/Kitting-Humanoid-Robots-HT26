@@ -26,9 +26,20 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Wrist correction | `run_g1_precise.sh` | `execute`, asks for `G1_WRIST_CORRECTION_SUPERVISED` at start |
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
+| Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
 Any value can still be overridden by putting it in front of the command.
+
+Why the speed filter: in test p2 (2026-12-04) `right_center` aborted in both
+runs that day (and in r3). `right_wrist_roll_joint` stays ~0.020 rad from its
+target: kp 40 x 0.02 rad = 0.8 Nm does not overcome static friction, and the
+correction measured that the joint followed only 36 % of the command. When it
+finally releases (stick-slip), one encoder sample exceeds 0.12 rad/s while the
+joint moves only a few mrad, and the single-sample watchdog aborted. The 0.15
+rad tracking watchdogs and the watchdogs of ordinary trajectory execution are
+unchanged. `G1_CORRECTION_SPEED_FILTER=0` restores the original behaviour.
+Tolerated spikes are logged as `WRIST_CORRECTION_SPEED_SPIKE` in `action.log`.
 
 ## Start
 

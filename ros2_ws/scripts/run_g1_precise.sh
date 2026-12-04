@@ -4,6 +4,8 @@
 #   - closed-loop wrist correction, 2 mm / 1 deg success band
 #   - keep commanding the target after success (success_hold=target)
 #   - 30 s MoveIt goal margin so correction is not cancelled (TIMED_OUT)
+#   - correction speed watchdog ignores single stick-slip spikes (see
+#     src/g1_xr_bridge/g1_correction_speed.py)
 # plus the tested Marc network/hand settings. Every value can still be
 # overridden by setting it in front of the command.
 #
@@ -35,6 +37,8 @@ export G1_WRIST_ROT_TOL_DEG="${G1_WRIST_ROT_TOL_DEG:-1.0}"
 export G1_WRIST_CORRECTION_MODE="${G1_WRIST_CORRECTION_MODE:-execute}"
 export G1_SUCCESS_HOLD_MODE="${G1_SUCCESS_HOLD_MODE:-target}"
 export G1_MOVEIT_GOAL_MARGIN_S="${G1_MOVEIT_GOAL_MARGIN_S:-30}"
+# Tolerate short stick-slip speed spikes during correction (3 samples / 0.30 rad/s hard).
+export G1_CORRECTION_SPEED_FILTER="${G1_CORRECTION_SPEED_FILTER:-1}"
 
 if [[ "$G1_WRIST_CORRECTION_MODE" == execute && \
       "${G1_WRIST_CORRECTION_OPERATOR_ACK:-}" != G1_WRIST_CORRECTION_SUPERVISED ]]; then
@@ -49,5 +53,5 @@ fi
 
 echo "G1 precise profile: band=${G1_WRIST_POS_TOL_M} m / ${G1_WRIST_ROT_TOL_DEG} deg;" \
      "correction=${G1_WRIST_CORRECTION_MODE}; hold=${G1_SUCCESS_HOLD_MODE};" \
-     "moveit_margin=${G1_MOVEIT_GOAL_MARGIN_S} s"
+     "moveit_margin=${G1_MOVEIT_GOAL_MARGIN_S} s; speed_filter=${G1_CORRECTION_SPEED_FILTER}"
 exec bash "$(dirname "$0")/run_g1.sh" "$@"
