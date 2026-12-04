@@ -480,7 +480,7 @@ class SourceContractTests(unittest.TestCase):
     def test_planner_flags_and_defaults(self):
         text = (SCRIPTS / 'karis_object_review_execute.py').read_text(encoding='utf-8')
         tree = ast.parse(text)
-        self.assertIn("'--goal-joint-tolerance', type=float, default=0.01", text)
+        self.assertIn("'--goal-joint-tolerance', type=float, default=0.001", text)
         self.assertIn("'--bias-comp-mm', default='0,0,0'", text)
         for flag in ('--stage-log', '--action-stage-log', '--run-label'):
             self.assertIn(f"'{flag}'", text)

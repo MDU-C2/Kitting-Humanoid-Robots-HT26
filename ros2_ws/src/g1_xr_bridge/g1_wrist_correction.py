@@ -46,6 +46,31 @@ def limits_from_urdf(path, names):
     return np.asarray(bounds, dtype=float)
 
 
+# G1_CORRECTION_JOINT_COST_V1: relative cost of moving each arm joint during
+# correction, same order for both arms. 1 = original behaviour.
+ARM_PARTS = ('shoulder_pitch', 'shoulder_roll', 'shoulder_yaw', 'elbow',
+             'wrist_roll', 'wrist_pitch', 'wrist_yaw')
+
+
+def parse_joint_cost(text):
+    """'shoulder_pitch=4,shoulder_roll=2' -> 7 costs (unlisted joints 1).
+    Empty text gives all ones (original behaviour). Costs must be 1..20."""
+    cost = np.ones(7, dtype=float)
+    text = (text or '').strip()
+    if not text:
+        return cost
+    for item in text.split(','):
+        name, sep, value = item.partition('=')
+        name = name.strip()
+        if not sep or name not in ARM_PARTS:
+            raise CorrectionError(f'Invalid joint cost entry {item!r}; use e.g. shoulder_pitch=4')
+        number = float(value)
+        if not math.isfinite(number) or not 1.0 <= number <= 20.0:
+            raise CorrectionError(f'Joint cost for {name} must be 1..20, got {value}')
+        cost[ARM_PARTS.index(name)] = number
+    return cost
+
+
 # G1_WRIST_LOAD_ADAPTIVE_V1: per-goal response-aware final wrist correction
 class JointResponseEstimator:
     """Conservative diagonal approximation dq_actual ~= S @ dq_command.
@@ -92,8 +117,18 @@ class WristCorrection:
     def __init__(self, fk, joint_limits, pos_tol=0.005, rot_tol_deg=2.0,
                  max_joint_step=0.008, max_total_offset=0.035,
                  max_cart_step=0.002, max_rot_step_deg=0.5,
-                 joint_margin=0.015, damping=0.025, angular_weight=0.15):
+                 joint_margin=0.015, damping=0.025, angular_weight=0.15,
+                 joint_cost=None, lead_limit=0.0):
         self.fk = fk
+        # G1_CORRECTION_ANTIWINDUP_V1: max commanded correction a joint may be
+        # ahead of its own measured motion (rad). 0 = off (original).
+        self.lead_limit = float(lead_limit)
+        if not math.isfinite(self.lead_limit) or not 0.0 <= self.lead_limit <= 0.035:
+            raise CorrectionError('Lead limit must be 0 (off) .. 0.035 rad')
+        self.joint_cost = np.ones(7, dtype=float) if joint_cost is None else np.asarray(joint_cost, dtype=float)
+        if (self.joint_cost.shape != (7,) or not np.isfinite(self.joint_cost).all()
+                or np.any(self.joint_cost < 1.0) or np.any(self.joint_cost > 20.0)):
+            raise CorrectionError('Joint cost must be 7 values in 1..20')
         self.limits = np.asarray(joint_limits, dtype=float)
         if self.limits.shape != (14, 2) or not np.isfinite(self.limits).all() or np.any(self.limits[:, 0] >= self.limits[:, 1]):
             raise CorrectionError('Expected valid 14-arm joint position bounds')
@@ -123,8 +158,14 @@ class WristCorrection:
         score = max(math.hypot(errors[w][0], self.angular_weight * errors[w][1]) for w in selected)
         return ok, score, errors
 
+    def _solve(self, J_eff, e, frozen):
+        """Cost-weighted DLS over the joints that are not frozen."""
+        scale = np.where(frozen, 0.0, 1.0 / np.sqrt(self.joint_cost))
+        J_w = J_eff * scale[np.newaxis, :]
+        return scale * (J_w.T @ np.linalg.solve(J_w @ J_w.T + np.eye(6) * self.damping**2, e))
+
     def propose(self, goal_q, measured_q, current_cmd_q, active_wrists,
-                response_gains=None):
+                response_gains=None, start_measured_q=None):
         q_goal = np.asarray(goal_q, dtype=float)
         q_meas = np.asarray(measured_q, dtype=float)
         q_cmd = np.asarray(current_cmd_q, dtype=float)
@@ -175,8 +216,36 @@ class WristCorrection:
             # dividing by near-zero shoulder responsiveness.
             gains = response[list(indices)]
             J_eff = J * gains[np.newaxis, :]
-            dq = J_eff.T @ np.linalg.solve(
-                J_eff @ J_eff.T + np.eye(6) * self.damping**2, e)
+            # G1_CORRECTION_JOINT_COST_V1: weighted DLS, minimise
+            # sum(cost * dq^2). Substituting dq = dq_w / sqrt(cost) keeps the
+            # same solver; with all costs 1 this is the original solution.
+            frozen = np.zeros(7, dtype=bool)
+            dq = self._solve(J_eff, e, frozen)
+            # G1_CORRECTION_ANTIWINDUP_V1: a joint held by static friction
+            # does not follow its command; adding more builds up motor force
+            # until it breaks free and jumps the whole backlog (seen as a
+            # sustained >0.12rad/s slip). Keep each joint's unrealised
+            # correction (command change minus measured change) within
+            # lead_limit, and let the free joints take over the rest.
+            if self.lead_limit > 0.0 and start_measured_q is not None:
+                q_start = np.asarray(start_measured_q, dtype=float)
+                if q_start.shape != (14,) or not np.isfinite(q_start).all():
+                    raise CorrectionError('Expected finite 14-arm start measurement')
+                idx = list(indices)
+                lead = (q_cmd[idx] - q_goal[idx]) - (q_meas[idx] - q_start[idx])
+                # Freeze joints that would exceed the limit at their remaining
+                # room and re-solve for the others; repeat until none exceed.
+                fixed = np.zeros(7, dtype=float)
+                for _ in range(7):
+                    # Room left before |lead| reaches the limit in dq's direction
+                    # (moving back toward the measurement is always allowed).
+                    allowed = np.clip(self.lead_limit - np.sign(dq) * lead, 0.0, None)
+                    over = (np.abs(dq) > allowed + 1e-12) & ~frozen
+                    if not np.any(over):
+                        break
+                    fixed = np.where(over, np.sign(dq) * allowed, fixed)
+                    frozen |= over
+                    dq = self._solve(J_eff, e - J_eff @ fixed, frozen) + fixed
             if not np.isfinite(dq).all():
                 raise CorrectionError('Invalid Jacobian correction')
             peak = float(np.max(np.abs(dq)))
