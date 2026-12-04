@@ -172,11 +172,14 @@ class HeadlessMoveItAction(Node):
             if self.wrist_correction_mode != 'off':
                 # G1_CORRECTION_JOINT_COST_V1: empty (default) = original solver.
                 self.correction_joint_cost_text = os.environ.get('G1_CORRECTION_JOINT_COST', '').strip()
+                # G1_CORRECTION_ANTIWINDUP_V1: 0 (default) = original.
+                self.correction_lead_limit = float(os.environ.get('G1_CORRECTION_LEAD_LIMIT', '0'))
                 self.wrist_corrector = WristCorrection(
                     self.wrist_fk, limits_from_urdf(urdf, ARM_JOINT_NAMES),
                     pos_tol=self.wrist_pos_limit,
                     rot_tol_deg=math.degrees(self.wrist_rot_limit),
-                    joint_cost=parse_joint_cost(self.correction_joint_cost_text))
+                    joint_cost=parse_joint_cost(self.correction_joint_cost_text),
+                    lead_limit=self.correction_lead_limit)
         # G1_CORRECTION_SPEED_FILTER_V1: 0 (default) = original single-sample
         # 0.12rad/s abort during correction; 1 = tolerate short stick-slip spikes.
         self.correction_speed_filter = correction_speed_filter_enabled()
@@ -200,7 +203,8 @@ class HeadlessMoveItAction(Node):
             'no collision checker in this action server; '
             'G1_WRIST_LOAD_ADAPTIVE_V1 response-aware final correction; '
             f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}; '
-            f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}')
+            f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}; '
+            f'lead limit={getattr(self, "correction_lead_limit", 0.0):.4f}rad')
         self.get_logger().warn(
             f'G1 goal check mode={self.goal_check_mode}; wrist frame=torso_link; '
             f'wrist limits={self.wrist_pos_limit*1000:.1f}mm, '
@@ -259,6 +263,7 @@ class HeadlessMoveItAction(Node):
         current_cmd = np.asarray(final_q, dtype=float).copy()
         overall_start = time.monotonic()
         guard = SpeedGuard(self.correction_speed_filter, CorrectionError, ARM_JOINT_NAMES)
+        start_measured = None  # G1_CORRECTION_ANTIWINDUP_V1 reference
 
         def speed_ok(velocity, message):
             spike = guard.check(velocity, message)
@@ -277,9 +282,11 @@ class HeadlessMoveItAction(Node):
             ok, score, errors = controller.metrics(final_q, actual, active_wrists)
             if ok:
                 return 'success', seq, current_cmd
+            if start_measured is None:
+                start_measured = np.asarray(actual, dtype=float).copy()
             proposed = controller.propose(
                 final_q, actual, current_cmd, active_wrists,
-                response_gains=response.gains)
+                response_gains=response.gains, start_measured_q=start_measured)
             # G1_MICRO_MOTION_RESPONSE_DIAGNOSTICS_V1: record before/after
             # physical encoder feedback and the requested correction only.
             micro_before_measured = np.asarray(actual, dtype=float).copy()

@@ -27,6 +27,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
 | Correction joint cost | `run_g1_precise.sh` (`G1_CORRECTION_JOINT_COST`) | `shoulder_pitch=4,shoulder_roll=2`: correction prefers elbow and wrist over the gravity-loaded shoulder (empty = original) |
+| Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.006 rad: a joint that has not followed the correction may be commanded at most 6 mrad ahead of where it actually moved (0 = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
@@ -61,6 +62,19 @@ responds worst (~36 % of the command). The solver now minimises
 response: shoulder pitch command -35 % (25.8 -> 16.9 mrad), converged 10 -> 11
 of 12. Higher costs (8/3) were worse (7/12): other joints then hit the 0.035
 rad offset cap. Step cap, offset cap and joint bounds are unchanged.
+
+Why the anti-windup: after the joint cost, p5 (2026-12-04) reached 12/14
+goals (mean 1.43 mm); both aborts were `right_rotated`, where the wrist roll
+stuck while the correction kept adding to its command (pass 1: -4.5 mrad
+commanded, 0.02 moved; pass 2: -8 commanded, -2.8 moved). With ~15 mrad of
+backlog the joint broke free at 0.17 rad/s for >60 ms and the speed watchdog
+aborted. Now each joint's lead (command change minus measured change since
+correction started) is limited to 6 mrad; when a joint is at its limit it is
+frozen and the other joints take over the rest of the error. Simulated with
+static friction on the logged goals: no limit 1/12 converged (11 slips),
+6 mrad 12/12 with the largest jump 6 mrad, 5 and 4 mrad stalled (3/12, 4/12).
+Without friction 6 mrad changes nothing (12/12). Logged in the banner as
+`lead_limit`.
 
 ## Start
 

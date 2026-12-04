@@ -118,8 +118,13 @@ class WristCorrection:
                  max_joint_step=0.008, max_total_offset=0.035,
                  max_cart_step=0.002, max_rot_step_deg=0.5,
                  joint_margin=0.015, damping=0.025, angular_weight=0.15,
-                 joint_cost=None):
+                 joint_cost=None, lead_limit=0.0):
         self.fk = fk
+        # G1_CORRECTION_ANTIWINDUP_V1: max commanded correction a joint may be
+        # ahead of its own measured motion (rad). 0 = off (original).
+        self.lead_limit = float(lead_limit)
+        if not math.isfinite(self.lead_limit) or not 0.0 <= self.lead_limit <= 0.035:
+            raise CorrectionError('Lead limit must be 0 (off) .. 0.035 rad')
         self.joint_cost = np.ones(7, dtype=float) if joint_cost is None else np.asarray(joint_cost, dtype=float)
         if (self.joint_cost.shape != (7,) or not np.isfinite(self.joint_cost).all()
                 or np.any(self.joint_cost < 1.0) or np.any(self.joint_cost > 20.0)):
@@ -153,8 +158,14 @@ class WristCorrection:
         score = max(math.hypot(errors[w][0], self.angular_weight * errors[w][1]) for w in selected)
         return ok, score, errors
 
+    def _solve(self, J_eff, e, frozen):
+        """Cost-weighted DLS over the joints that are not frozen."""
+        scale = np.where(frozen, 0.0, 1.0 / np.sqrt(self.joint_cost))
+        J_w = J_eff * scale[np.newaxis, :]
+        return scale * (J_w.T @ np.linalg.solve(J_w @ J_w.T + np.eye(6) * self.damping**2, e))
+
     def propose(self, goal_q, measured_q, current_cmd_q, active_wrists,
-                response_gains=None):
+                response_gains=None, start_measured_q=None):
         q_goal = np.asarray(goal_q, dtype=float)
         q_meas = np.asarray(measured_q, dtype=float)
         q_cmd = np.asarray(current_cmd_q, dtype=float)
@@ -208,10 +219,33 @@ class WristCorrection:
             # G1_CORRECTION_JOINT_COST_V1: weighted DLS, minimise
             # sum(cost * dq^2). Substituting dq = dq_w / sqrt(cost) keeps the
             # same solver; with all costs 1 this is the original solution.
-            scale = 1.0 / np.sqrt(self.joint_cost)
-            J_w = J_eff * scale[np.newaxis, :]
-            dq = scale * (J_w.T @ np.linalg.solve(
-                J_w @ J_w.T + np.eye(6) * self.damping**2, e))
+            frozen = np.zeros(7, dtype=bool)
+            dq = self._solve(J_eff, e, frozen)
+            # G1_CORRECTION_ANTIWINDUP_V1: a joint held by static friction
+            # does not follow its command; adding more builds up motor force
+            # until it breaks free and jumps the whole backlog (seen as a
+            # sustained >0.12rad/s slip). Keep each joint's unrealised
+            # correction (command change minus measured change) within
+            # lead_limit, and let the free joints take over the rest.
+            if self.lead_limit > 0.0 and start_measured_q is not None:
+                q_start = np.asarray(start_measured_q, dtype=float)
+                if q_start.shape != (14,) or not np.isfinite(q_start).all():
+                    raise CorrectionError('Expected finite 14-arm start measurement')
+                idx = list(indices)
+                lead = (q_cmd[idx] - q_goal[idx]) - (q_meas[idx] - q_start[idx])
+                # Freeze joints that would exceed the limit at their remaining
+                # room and re-solve for the others; repeat until none exceed.
+                fixed = np.zeros(7, dtype=float)
+                for _ in range(7):
+                    # Room left before |lead| reaches the limit in dq's direction
+                    # (moving back toward the measurement is always allowed).
+                    allowed = np.clip(self.lead_limit - np.sign(dq) * lead, 0.0, None)
+                    over = (np.abs(dq) > allowed + 1e-12) & ~frozen
+                    if not np.any(over):
+                        break
+                    fixed = np.where(over, np.sign(dq) * allowed, fixed)
+                    frozen |= over
+                    dq = self._solve(J_eff, e - J_eff @ fixed, frozen) + fixed
             if not np.isfinite(dq).all():
                 raise CorrectionError('Invalid Jacobian correction')
             peak = float(np.max(np.abs(dq)))
