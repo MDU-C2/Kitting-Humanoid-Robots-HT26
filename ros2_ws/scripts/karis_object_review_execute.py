@@ -1501,10 +1501,10 @@ class ObjectPlanner:
 
 def add_motion_error_arguments(parser):
     """KARIS_MOTION_STAGES_V1 flags, shared with karis_motion_benchmark.py.
-    Defaults reproduce the previous planner behaviour exactly."""
-    parser.add_argument('--goal-joint-tolerance', type=float, default=0.01,
+    Defaults: tolerance 0.001 (G1_PRECISE_PLACE_V1); everything else as before."""
+    parser.add_argument('--goal-joint-tolerance', type=float, default=0.001,
                         help='MoveIt joint goal tolerance per arm joint around the IK solution '
-                             '(rad, default 0.01 = previous behaviour; try 0.001)')
+                             '(rad, default 0.001 from benchmark r1; 0.01 = original behaviour)')
     parser.add_argument('--bias-comp-mm', default='0,0,0',
                         help='Systematic wrist bias to compensate, "dx,dy,dz" in mm (pelvis). '
                              'IK aims at desired - bias. Take it from karis_error_report.py.')

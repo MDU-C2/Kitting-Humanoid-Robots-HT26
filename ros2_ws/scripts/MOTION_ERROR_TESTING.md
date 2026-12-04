@@ -3,9 +3,12 @@
 Goal: reduce the difference between the desired wrist/palm pose and where the
 arm actually ends up, one change per round, measured on the same fixed targets.
 
-**With default settings nothing behaves differently from before.** Every
-change is behind a flag or environment variable that defaults to the old
-behaviour, so round 0 is a clean baseline.
+On `feature/g1-motion-error-iteration` every change is behind a flag or
+environment variable that defaults to the old behaviour. On
+`feature/g1-precise-place` the planner default is `--goal-joint-tolerance
+0.001` (r1) and `run_g1_precise.sh` starts the r3 settings; see
+`PRECISE_PLACE.md`. To repeat r0 there, pass `--goal-joint-tolerance 0.01`
+and start the pipeline with `run_g1.sh`.
 
 ## Why the error exists (starting hypotheses)
 
@@ -117,7 +120,7 @@ cannot reliably resolve changes below ~1.5 mm.
 
 **r0_baseline: defaults**
 ```bash
-bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r0_baseline --repeats 2
+bash /workspace/scripts/karis_benchmark_launch.sh --arm right --run-label r0_baseline --repeats 2 \n  --goal-joint-tolerance 0.01
 ```
 
 **r1_tol001: tighter planning tolerance**
