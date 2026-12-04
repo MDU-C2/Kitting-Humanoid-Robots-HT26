@@ -39,6 +39,8 @@ export G1_SUCCESS_HOLD_MODE="${G1_SUCCESS_HOLD_MODE:-target}"
 export G1_MOVEIT_GOAL_MARGIN_S="${G1_MOVEIT_GOAL_MARGIN_S:-30}"
 # Tolerate short stick-slip speed spikes during correction (3 samples / 0.30 rad/s hard).
 export G1_CORRECTION_SPEED_FILTER="${G1_CORRECTION_SPEED_FILTER:-1}"
+# Prefer elbow/wrist over the gravity-loaded shoulder during correction.
+export G1_CORRECTION_JOINT_COST="${G1_CORRECTION_JOINT_COST:-shoulder_pitch=4,shoulder_roll=2}"
 
 if [[ "$G1_WRIST_CORRECTION_MODE" == execute && \
       "${G1_WRIST_CORRECTION_OPERATOR_ACK:-}" != G1_WRIST_CORRECTION_SUPERVISED ]]; then
@@ -53,5 +55,6 @@ fi
 
 echo "G1 precise profile: band=${G1_WRIST_POS_TOL_M} m / ${G1_WRIST_ROT_TOL_DEG} deg;" \
      "correction=${G1_WRIST_CORRECTION_MODE}; hold=${G1_SUCCESS_HOLD_MODE};" \
-     "moveit_margin=${G1_MOVEIT_GOAL_MARGIN_S} s; speed_filter=${G1_CORRECTION_SPEED_FILTER}"
+     "moveit_margin=${G1_MOVEIT_GOAL_MARGIN_S} s; speed_filter=${G1_CORRECTION_SPEED_FILTER};" \
+     "joint_cost=${G1_CORRECTION_JOINT_COST}"
 exec bash "$(dirname "$0")/run_g1.sh" "$@"

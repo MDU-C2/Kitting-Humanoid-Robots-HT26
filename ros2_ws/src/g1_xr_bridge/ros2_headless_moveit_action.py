@@ -24,7 +24,7 @@ from xr_arm_trajectory import ARM_JOINT_NAMES, TrajectoryError
 from xr_moveit_goal_conversion import convert_goal
 from xr_ipc_protocol import transact
 from g1_wrist_pose import WristFK
-from g1_wrist_correction import WristCorrection, CorrectionError, JointResponseEstimator, limits_from_urdf
+from g1_wrist_correction import WristCorrection, CorrectionError, JointResponseEstimator, limits_from_urdf, parse_joint_cost
 from g1_stage_log import StageRecord, append_record, stage_log_path
 from g1_correction_speed import SpeedGuard, filter_enabled as correction_speed_filter_enabled
 import yaml
@@ -170,10 +170,13 @@ class HeadlessMoveItAction(Node):
                                 'urdf', 'g1_29dof_with_inspire_hand_ftp.urdf')
             self.wrist_fk = WristFK(urdf, ARM_JOINT_NAMES)
             if self.wrist_correction_mode != 'off':
+                # G1_CORRECTION_JOINT_COST_V1: empty (default) = original solver.
+                self.correction_joint_cost_text = os.environ.get('G1_CORRECTION_JOINT_COST', '').strip()
                 self.wrist_corrector = WristCorrection(
                     self.wrist_fk, limits_from_urdf(urdf, ARM_JOINT_NAMES),
                     pos_tol=self.wrist_pos_limit,
-                    rot_tol_deg=math.degrees(self.wrist_rot_limit))
+                    rot_tol_deg=math.degrees(self.wrist_rot_limit),
+                    joint_cost=parse_joint_cost(self.correction_joint_cost_text))
         # G1_CORRECTION_SPEED_FILTER_V1: 0 (default) = original single-sample
         # 0.12rad/s abort during correction; 1 = tolerate short stick-slip spikes.
         self.correction_speed_filter = correction_speed_filter_enabled()
@@ -196,7 +199,8 @@ class HeadlessMoveItAction(Node):
             'correction target speed<=0.04rad/s; max 5 passes; '
             'no collision checker in this action server; '
             'G1_WRIST_LOAD_ADAPTIVE_V1 response-aware final correction; '
-            f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}')
+            f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}; '
+            f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}')
         self.get_logger().warn(
             f'G1 goal check mode={self.goal_check_mode}; wrist frame=torso_link; '
             f'wrist limits={self.wrist_pos_limit*1000:.1f}mm, '

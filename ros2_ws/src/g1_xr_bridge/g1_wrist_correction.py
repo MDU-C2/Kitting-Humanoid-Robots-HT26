@@ -46,6 +46,31 @@ def limits_from_urdf(path, names):
     return np.asarray(bounds, dtype=float)
 
 
+# G1_CORRECTION_JOINT_COST_V1: relative cost of moving each arm joint during
+# correction, same order for both arms. 1 = original behaviour.
+ARM_PARTS = ('shoulder_pitch', 'shoulder_roll', 'shoulder_yaw', 'elbow',
+             'wrist_roll', 'wrist_pitch', 'wrist_yaw')
+
+
+def parse_joint_cost(text):
+    """'shoulder_pitch=4,shoulder_roll=2' -> 7 costs (unlisted joints 1).
+    Empty text gives all ones (original behaviour). Costs must be 1..20."""
+    cost = np.ones(7, dtype=float)
+    text = (text or '').strip()
+    if not text:
+        return cost
+    for item in text.split(','):
+        name, sep, value = item.partition('=')
+        name = name.strip()
+        if not sep or name not in ARM_PARTS:
+            raise CorrectionError(f'Invalid joint cost entry {item!r}; use e.g. shoulder_pitch=4')
+        number = float(value)
+        if not math.isfinite(number) or not 1.0 <= number <= 20.0:
+            raise CorrectionError(f'Joint cost for {name} must be 1..20, got {value}')
+        cost[ARM_PARTS.index(name)] = number
+    return cost
+
+
 # G1_WRIST_LOAD_ADAPTIVE_V1: per-goal response-aware final wrist correction
 class JointResponseEstimator:
     """Conservative diagonal approximation dq_actual ~= S @ dq_command.
@@ -92,8 +117,13 @@ class WristCorrection:
     def __init__(self, fk, joint_limits, pos_tol=0.005, rot_tol_deg=2.0,
                  max_joint_step=0.008, max_total_offset=0.035,
                  max_cart_step=0.002, max_rot_step_deg=0.5,
-                 joint_margin=0.015, damping=0.025, angular_weight=0.15):
+                 joint_margin=0.015, damping=0.025, angular_weight=0.15,
+                 joint_cost=None):
         self.fk = fk
+        self.joint_cost = np.ones(7, dtype=float) if joint_cost is None else np.asarray(joint_cost, dtype=float)
+        if (self.joint_cost.shape != (7,) or not np.isfinite(self.joint_cost).all()
+                or np.any(self.joint_cost < 1.0) or np.any(self.joint_cost > 20.0)):
+            raise CorrectionError('Joint cost must be 7 values in 1..20')
         self.limits = np.asarray(joint_limits, dtype=float)
         if self.limits.shape != (14, 2) or not np.isfinite(self.limits).all() or np.any(self.limits[:, 0] >= self.limits[:, 1]):
             raise CorrectionError('Expected valid 14-arm joint position bounds')
@@ -175,8 +205,13 @@ class WristCorrection:
             # dividing by near-zero shoulder responsiveness.
             gains = response[list(indices)]
             J_eff = J * gains[np.newaxis, :]
-            dq = J_eff.T @ np.linalg.solve(
-                J_eff @ J_eff.T + np.eye(6) * self.damping**2, e)
+            # G1_CORRECTION_JOINT_COST_V1: weighted DLS, minimise
+            # sum(cost * dq^2). Substituting dq = dq_w / sqrt(cost) keeps the
+            # same solver; with all costs 1 this is the original solution.
+            scale = 1.0 / np.sqrt(self.joint_cost)
+            J_w = J_eff * scale[np.newaxis, :]
+            dq = scale * (J_w.T @ np.linalg.solve(
+                J_w @ J_w.T + np.eye(6) * self.damping**2, e))
             if not np.isfinite(dq).all():
                 raise CorrectionError('Invalid Jacobian correction')
             peak = float(np.max(np.abs(dq)))

@@ -26,6 +26,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Wrist correction | `run_g1_precise.sh` | `execute`, asks for `G1_WRIST_CORRECTION_SUPERVISED` at start |
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
+| Correction joint cost | `run_g1_precise.sh` (`G1_CORRECTION_JOINT_COST`) | `shoulder_pitch=4,shoulder_roll=2`: correction prefers elbow and wrist over the gravity-loaded shoulder (empty = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
@@ -50,6 +51,16 @@ so the same wrist pose can be reached with another elbow swivel. Correction
 may move a joint 0.035 rad and keeps 0.015 rad from a bound, hence the 0.05
 rad minimum. Every seed is still collision-checked by MoveIt. The planner
 prints `IK margin: ... rad (joint), travel ..., N solution(s) from M seed(s)`.
+
+Why the joint cost: after the speed filter and IK margin, the remaining
+aborts were the shoulder pitch slipping (0.12-0.16 rad/s for >60 ms) during
+correction. In every logged goal the shoulder pitch had sagged 10-24 mrad
+under gravity, so the correction mostly commanded that joint, which also
+responds worst (~36 % of the command). The solver now minimises
+`sum(cost * dq^2)`. Simulated on the 12 logged p3/p4 goals with the measured
+response: shoulder pitch command -35 % (25.8 -> 16.9 mrad), converged 10 -> 11
+of 12. Higher costs (8/3) were worse (7/12): other joints then hit the 0.035
+rad offset cap. Step cap, offset cap and joint bounds are unchanged.
 
 ## Start
 
