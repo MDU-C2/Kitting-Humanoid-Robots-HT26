@@ -8,7 +8,7 @@ karis_pose_estimator:
     model: ""                     # file in models/ (.pt YOLO, .pth RF-DETR); "" = last used
     classes_file: ""              # "" = karis_perception/config/classes.yaml
     # --- detector
-    confidence: 0.6               # confidence threshold (0..1): higher = fewer false detections
+    confidence: 0.5               # confidence threshold (0..1): higher = fewer false detections
     iou: 0.6                      # overlap above which two detections count as one
     image_size: 0                 # YOLO input size in px; 0 = the size the model was trained at
     device: 0                     # GPU index
