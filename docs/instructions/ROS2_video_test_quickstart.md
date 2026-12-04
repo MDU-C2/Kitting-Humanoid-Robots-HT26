@@ -1,12 +1,17 @@
 # Quickstart: test the ROS 2 perception on a recorded video (.bag)
 
 Plays a RealSense recording (`.bag`, colour + depth) as if it were the G1 head camera, and
-runs the whole KARIS perception on it through ROS 2: YOLO detection and FoundationPose 6D
-pose tracking with **Isaac ROS FoundationPose (TensorRT)** in the Isaac helper.
+runs the whole KARIS perception on it through ROS 2: RF-DETR (or YOLO) segmentation and
+FoundationPose 6D pose tracking with **Isaac ROS FoundationPose (TensorRT)** in the Isaac helper.
+No robot needed.
 
-Unlike the photo test ([ROS2_image_test_quickstart.md](ROS2_image_test_quickstart.md)),
-the scene moves, so this tests tracking for real: parts are registered once, then followed
-from frame to frame.
+The scene moves, so this tests tracking for real: parts are registered once, then followed
+from frame to frame. There is no robot TF, so only `/karis/object_poses` (camera frame), not
+`/karis/object_poses_base`.
+
+On the Eskilstuna PC the same works with the start script:
+`PERCEPTION_ARGS="player:=$HOME/perception_pipeline/local_data/videos/test_video.reindexed.bag" bash docker/pc_perception.sh`
+(run with the robot's camera off, or two image sources mix).
 
 This assumes the one-time setup in [ROS2_pipeline.md](ROS2_pipeline.md) is done (both
 images built, `make_isaac_meshes`, `prepare_models.sh`, workspace built in both containers).
@@ -56,8 +61,8 @@ ros2 launch karis_isaac_fp isaac_fp.launch.py classes:="Ratblock Chamfer"
 Wait for `Isaac ROS FoundationPose bridge for ['Ratblock Chamfer'] ...` and two
 `Node was started`. Leave it running.
 
-On the 6 GB laptop GPU only one class fits (~1.5 GB per class). Classes the helper does not
-serve get their position only. Class names: `Rund mutter`, `Ihalig bojd kvadrat`,
+On the 6 GB laptop GPU only one class fits; the RTX 5090 takes all three. Classes the helper
+does not serve get their position only. Class names: `Rund mutter`, `Ihalig bojd kvadrat`,
 `Ratblock Chamfer` (comma-separated in `classes:=`).
 
 ## C: perception with the video
@@ -69,19 +74,15 @@ cd ~/Kitting-Humanoid-Robots-HT26
 docker compose -f docker/compose.yaml exec perception bash
 ```
 
-**C1.** Only if the container was (re)created since you last did this: `lz4` (needed to
-repair bags, see below; it is in the Dockerfile for the next image build):
-
-```bash
-python3 -m pip install lz4
-```
-
-**C2.** Start (one line):
+Start (one line):
 
 ```bash
 cd $KARIS_DIR
-ros2 launch karis_bringup perception.launch.py model:=YOLO_v8s.pt player:=$KARIS_DIR/videos/test_video.bag player_rate:=5 show:=true
+ros2 launch karis_bringup perception.launch.py model:=rfdetr_seg_small.pth player:=$KARIS_DIR/videos/test_video.bag player_rate:=5 show:=true web_port:=8081
 ```
+
+`model:=` is any file in `$KARIS_DIR/models` (`.pth` RF-DETR, `.pt` YOLO). The annotated video
+is also at http://localhost:8081/.
 
 Start B first: the pose estimator gets every pose from the Isaac helper.
 
@@ -98,12 +99,13 @@ with the live camera. Watch the status line in C, every ~10 s:
 - **older frames skipped > 0:** frames arrive faster than perception handles them. Lower
   `player_rate` (5 → 3 → 2) until it stays 0.
 - **frames/s processed** with 0 skipped is about what this computer manages.
-- **last: track .. ms** is one FoundationPose tracking step. If it is small (Isaac: 45–70 ms
-  per part) but the video still lags, the time goes to YOLO (every 5 frames, `redetect_every:=`) or to
-  registering parts (a few seconds when a part first appears).
+- **last: track .. ms** is one FoundationPose tracking step. If it is small (45–70 ms per part
+  on the RTX 3060 laptop, ~18 ms on the RTX 5090) but the video still lags, the time goes to the
+  detector (every 5 frames, `redetect_every:=`) or to registering parts (when a part first appears).
 - `show:=true` costs a little; leave it out for a pure timing run.
 
-Expected: 1–2 parts at ~5–10 frames/s on the laptop.
+Expected: 1–2 parts at ~5–10 frames/s on the laptop; ~8 frames/s with 6 parts on the RTX 5090
+(`local_data/results/RESULTS.md`, Table C).
 
 ## What you should see
 
@@ -150,11 +152,11 @@ docker compose -f docker/compose.yaml --profile isaac down
 | `show:=true: command not found` / argument ignored | The command was split over two lines: paste it as one line. |
 | `source '...' does not exist` | Check the path and the exact (case-sensitive) name: `ls ~/Kitting-Humanoid-Robots-HT26/local_data/videos`. |
 | `Bag unindexed` in a traceback, without the "repairing it" line | The workspace has old code: in C, `bash $KARIS_WS/build.sh && source $KARIS_WS/karis_ros_env.sh`. |
-| `this bag uses lz4 compression: pip install lz4` | In C: `python3 -m pip install lz4`. |
+| `this bag uses lz4 compression: pip install lz4` | An old perception image: in C, `python3 -m pip install lz4` (current images have it). |
 | Another `RuntimeError` from pyrealsense2 | The file is not a RealSense recording with colour and depth. A `ros2 bag record` folder (`.db3`/`.mcap`) does not work as `player:=`. |
 | `/karis/fp/estimate_pose is not available` | The Isaac helper in B is not running or died at start: look at B. |
-| NumPy error in B (`_ARRAY_API not found`) | Rebuild the Isaac layer: see "Check once" in [ROS2_image_test_quickstart.md](ROS2_image_test_quickstart.md). |
-| `NMS time limit ... exceeded` once at the start | YOLO's first run on the GPU (warm-up). Ignore. |
+| NumPy error in B (`_ARRAY_API not found`) | An old Isaac image: rebuild it (`bash docker/isaac_fp/build.sh`, see [ROS2_pipeline.md](ROS2_pipeline.md), setup step 4). |
+| `NMS time limit ... exceeded` once at the start | YOLO's first run on the GPU (warm-up). Ignore. (RF-DETR has no NMS.) |
 | `No TF pelvis <- head_camera_color_optical_frame yet` | No robot model running; `/karis/object_poses` (camera frame) still works. |
 | `unknown class '...' -> position only` | That class is not in the helper's `classes:=`. |
 | OpenCV window empty or frozen, cannot be opened | The WSL display link is stuck: Windows PowerShell `wsl --shutdown`, open WSL again, start the containers again. Or watch `ros2 run rqt_image_view rqt_image_view /karis/viz/annotated/compressed`. |

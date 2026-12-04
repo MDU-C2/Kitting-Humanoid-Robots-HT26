@@ -102,7 +102,7 @@ class PoseEstimatorNode(Node):
         self.show_scale = float(p("show_scale", 2.0))
         self.models_dir = str(p("models_dir", "") or "")
         self.classes_file = str(p("classes_file", "") or "")
-        self.confidence = float(p("confidence", 0.6))
+        self.confidence = float(p("confidence", 0.5))
         self.iou = float(p("iou", 0.6))
         self.device = int(p("device", 0))
         self.min_mask_area = int(p("min_mask_area_px", 300))

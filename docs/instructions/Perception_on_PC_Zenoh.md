@@ -76,7 +76,10 @@ session, **Ctrl+B then D** leaves it running (you are back at the terminal's pro
 ## 1. Laptop terminal: Zenoh-Bridge (Motion PC)
 
 1. Connect the motion laptop to the robot WiFi and connect the **MITC VPN** (Plasma network applet
-   in the taskbar).
+   in the taskbar). The WiFi must be on **5 GHz** (`iw dev wlp0s20f3 link` → `freq: 5xxx`; both
+   VR-Wifi profiles are locked to 5 GHz with `802-11-wireless.band a`). On 2.4 GHz the camera
+   crosses the crowded channel twice (in from the robot, out to the VPN) and only ~3 of 15 frames/s
+   reach the PC.
 2. Make sure `start_zenoh.ps1` on Gustav's laptop is **not** running.
 
 3.  In a Terminal on the motion laptop:
@@ -124,6 +127,10 @@ It must print `Publishing 640x480 at 15 Hz ...` and every 10 s `15.0 frames/s`. 
 **Restarted the camera while the bridge from step 1 was already running?** Restart the bridge too
 (laptop terminal: `tmux kill-session -t zenoh; tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'`),
 or the PC gets every frame twice or more (see Troubleshooting).
+
+**Start the camera only this way.** A camera started by hand (`python3 g1_camera_ros2.py` in a
+plain shell) uses the robot's default DDS config and reaches nobody over WiFi; it also has no
+robot TF. After a robot reboot, check with `tmux ls` that `cam` and `g1_joints` exist.
 
 `start_cam_both.sh` stops old camera/TF processes, sends over `wlan0` to the computers in its peer
 list (`/tmp/cyclonedds_wlan0.xml` in the script: `192.168.123.181` for the motion laptop must be in
@@ -336,7 +343,10 @@ and the `karis/*` TF frames (`/tf` only goes robot → PC; both ways would loop)
 | `tmux ls` has no `zenoh`, or the session shows `[exited]` | The bridge stopped: start it again (step 1) and read its last lines. |
 | Zenoh `ERROR ... timestamp ...` in a bridge log | The motion laptop's and the PC's clocks differ: turn on time sync (NTP) on both. |
 | Every message twice | Gustav's `start_zenoh.ps1` runs as well: stop one of them. |
-| The browser shows `/g1/head_camera/...` at 30 or 45 frames/s instead of ~15 (every frame 2-3 times), only one bridge runs | The robot's camera was restarted while the motion laptop's bridge kept running: every restart leaves one extra route in the bridge, and each forwards the same frames. Restart the bridge (laptop terminal): `tmux kill-session -t zenoh; tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'`. After restarting the camera (step 3), always restart the bridge too. |
+| The browser shows `/g1/head_camera/...` at 30 or 45 frames/s instead of ~15 (every frame 2-3 times), only one bridge runs | The robot's camera was restarted, or the VPN reconnected, while the motion laptop's bridge kept running: each leaves one extra route in the bridge, and each forwards the same frames. Restart the bridge (laptop terminal): `tmux kill-session -t zenoh; tmux new -s zenoh 'bash ~/zenoh/start_zenoh.sh'`. After restarting the camera (step 3) or reconnecting the VPN, always restart the bridge too. |
+| Only ~2-5 frames/s reach the PC, but the robot's camera says 15.0 | The motion laptop is on 2.4 GHz WiFi (`iw dev wlp0s20f3 link`: `freq: 24xx`; ping to the router 50 ms to seconds). Lock VR-Wifi to 5 GHz: `sudo nmcli connection modify <uuid> 802-11-wireless.band a` for each VR-Wifi profile (`nmcli connection show`), then reconnect the WiFi and the VPN, and restart the bridge. |
+| VPN does not come back after a WiFi reconnect (`No valid secrets`) | Its password is not stored: reconnect it at the motion laptop (network applet), or `sudo nmcli --ask connection up "MITC VPN"` over SSH. |
+| WSL laptop: `ssh xrs01@172.17.10.215` says `No route to host`, VPN connected | Docker's `docker0` network covers `172.17.0.0/16`, which includes the PC (`ip route get 172.17.10.215` says `dev docker0`). Move it once: add `"bip": "172.30.0.1/16", "default-address-pools": [{"base": "172.31.0.0/16", "size": 24}]` to `/etc/docker/daemon.json`, `sudo systemctl restart docker`. No manual route needed afterwards. |
 
 **Camera (robot → PC)**
 
