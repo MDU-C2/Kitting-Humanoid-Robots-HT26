@@ -78,6 +78,8 @@ from tf2_ros import Buffer, TransformListener
 from rclpy.time import Time
 from visualization_msgs.msg import Marker
 
+import karis_ik_margin as ik_margin
+
 # G1_PRECISE_PLACE_V1: object and place goals use a tight joint tolerance around
 # the IK solution. 0.01 rad gave ~2.9 mm wrist error from planning alone; 0.001
 # brought it to ~0.3 mm (benchmark r1). Named kit poses keep 0.01.
@@ -91,6 +93,35 @@ def _goal_joint_tolerance():
 
 
 GOAL_JOINT_TOLERANCE_RAD = _goal_joint_tolerance()
+
+
+# KARIS_IK_MARGIN_V1: if the first IK solution is <0.10 rad from a joint limit,
+# try KARIS_IK_MARGIN_SEEDS extra seeds (default 12, 0 = original single call)
+# and keep a solution with room for wrist correction (see karis_ik_margin.py).
+def _ik_margin_seeds():
+    text = os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')
+    value = int(text)
+    if not 0 <= value <= 40:
+        raise SystemExit(f'KARIS_IK_MARGIN_SEEDS must be 0..40, got {text}')
+    return value
+
+
+IK_MARGIN_SEEDS = _ik_margin_seeds()
+IK_URDF_NAME = 'g1_29dof_with_inspire_hand_ftp.urdf'
+
+
+def arm_urdf_path():
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = os.path.join(get_package_share_directory('g1_description'), 'urdf', IK_URDF_NAME)
+        if os.path.isfile(path):
+            return path
+    except Exception:  # noqa: BLE001 - fall back to the source tree
+        pass
+    path = os.path.join('/workspace/src/g1_description/urdf', IK_URDF_NAME)
+    if os.path.isfile(path):
+        return path
+    raise RuntimeError(f'{IK_URDF_NAME} not found (needed for KARIS_IK_MARGIN_SEEDS)')
 TOPIC = '/karis/object_poses_base'
 ARM_PARTS = (
     'shoulder_pitch', 'shoulder_roll', 'shoulder_yaw', 'elbow',
@@ -785,6 +816,33 @@ class ObjectPlanner:
             yield backoff, height, yaw
 
     def compute_ik(self, client, xyz, quat, measured):
+        """Collision-checked IK with KARIS_IK_MARGIN_V1 seed search."""
+        if IK_MARGIN_SEEDS <= 0:
+            return self._compute_ik_once(client, xyz, quat, measured, self.ik_timeout)
+        if getattr(self, 'ik_limits', None) is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        positions = dict(zip(measured.name, measured.position))
+        current = {j: float(positions[j]) for j in self.joints}
+
+        def solve(seed):
+            state = JointState()
+            state.header = measured.header
+            state.name = list(measured.name)
+            state.position = [float(seed.get(n, p)) for n, p in zip(measured.name, measured.position)]
+            first = all(abs(seed[j] - current[j]) < 1e-12 for j in self.joints)
+            timeout = self.ik_timeout if first else min(self.ik_timeout, 0.3)
+            return self._compute_ik_once(client, xyz, quat, state, timeout)
+
+        code, values, info = ik_margin.search(solve, current, self.ik_limits,
+                                              extra_seeds=IK_MARGIN_SEEDS)
+        if code == 1:
+            flag = '' if info['ok'] else '  WARNING: below 0.05 rad, correction may stop at the bound'
+            print(f'  IK margin: {info["margin_rad"]:.3f} rad ({info["tightest_joint"]}), '
+                  f'travel {info["travel_rad"]:.2f} rad, {info["candidates"]} solution(s) from '
+                  f'{info["seeds_tried"]} seed(s){flag}', flush=True)
+        return code, values
+
+    def _compute_ik_once(self, client, xyz, quat, measured, timeout):
         request = GetPositionIK.Request()
         ik = request.ik_request
         ik.group_name = f'{self.arm}_arm'
@@ -792,14 +850,14 @@ class ObjectPlanner:
         ik.robot_state.joint_state = measured
         ik.robot_state.is_diff = True
         ik.avoid_collisions = True
-        ik.timeout = Duration(seconds=self.ik_timeout).to_msg()
+        ik.timeout = Duration(seconds=timeout).to_msg()
         ik.pose_stamped = PoseStamped()
         ik.pose_stamped.header.frame_id = 'pelvis'
         ik.pose_stamped.pose.position.x, ik.pose_stamped.pose.position.y, ik.pose_stamped.pose.position.z = xyz
         (ik.pose_stamped.pose.orientation.x, ik.pose_stamped.pose.orientation.y,
          ik.pose_stamped.pose.orientation.z, ik.pose_stamped.pose.orientation.w) = quat
         response = future_result(self.node, client.call_async(request),
-                                 self.ik_timeout + 7.0, 'IK')
+                                 timeout + 7.0, 'IK')
         code = int(response.error_code.val)
         if code != 1:
             return code, None

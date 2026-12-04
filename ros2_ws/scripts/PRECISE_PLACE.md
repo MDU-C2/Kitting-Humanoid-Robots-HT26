@@ -26,6 +26,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Wrist correction | `run_g1_precise.sh` | `execute`, asks for `G1_WRIST_CORRECTION_SUPERVISED` at start |
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
+| IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
@@ -40,6 +41,15 @@ joint moves only a few mrad, and the single-sample watchdog aborted. The 0.15
 rad tracking watchdogs and the watchdogs of ordinary trajectory execution are
 unchanged. `G1_CORRECTION_SPEED_FILTER=0` restores the original behaviour.
 Tolerated spikes are logged as `WRIST_CORRECTION_SPEED_SPIKE` in `action.log`.
+
+Why the IK margin: `right_far` and `right_outer` aborted every time with
+"Correction too close to a URDF joint bound". KDL returned the first solution
+from the current state, and it put `right_wrist_roll_joint` 0.000-0.007 rad
+from its limit while every other joint had >0.65 rad. The arm has 7 joints,
+so the same wrist pose can be reached with another elbow swivel. Correction
+may move a joint 0.035 rad and keeps 0.015 rad from a bound, hence the 0.05
+rad minimum. Every seed is still collision-checked by MoveIt. The planner
+prints `IK margin: ... rad (joint), travel ..., N solution(s) from M seed(s)`.
 
 ## Start
 

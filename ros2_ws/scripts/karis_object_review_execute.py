@@ -63,6 +63,7 @@ from visualization_msgs.msg import Marker
 # Copy karis_motion_stages.py together with this planner (e.g. to /tmp).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import karis_motion_stages as stages  # noqa: E402
+import karis_ik_margin as ik_margin  # noqa: E402
 
 TOPIC = '/karis/object_poses_base'
 ARM_PARTS = (
@@ -424,8 +425,11 @@ class ObjectPlanner:
                  rotate_offset_with_yaw=True, goal_joint_tolerance=0.01,
                  bias_comp_mm=(0.0, 0.0, 0.0), stage_log=stages.DEFAULT_STAGE_CSV,
                  action_stage_log=stages.DEFAULT_ACTION_STAGE_LOG, run_label='karis',
-                 require_objects=True):
+                 require_objects=True, ik_margin_seeds=0):
         rclpy.init()
+        # KARIS_IK_MARGIN_V1: 0 = original single IK call from the current state.
+        self.ik_margin_seeds = int(ik_margin_seeds)
+        self.ik_limits = None  # loaded from the URDF on first use
         # KARIS_MOTION_STAGES_V1 (defaults reproduce the previous behaviour).
         self.goal_joint_tolerance = float(goal_joint_tolerance)
         self.bias_comp_mm = tuple(float(v) for v in bias_comp_mm)
@@ -728,6 +732,35 @@ class ObjectPlanner:
             yield backoff, height, yaw
 
     def compute_ik(self, client, xyz, quat, measured):
+        """Collision-checked IK. With ik_margin_seeds > 0 (KARIS_IK_MARGIN_V1),
+        a solution closer than 0.10 rad to a joint limit triggers extra seeds
+        and the solution with room for wrist correction is kept."""
+        if self.ik_margin_seeds <= 0:
+            return self._compute_ik_once(client, xyz, quat, measured, self.ik_timeout)
+        if self.ik_limits is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        positions = dict(zip(measured.name, measured.position))
+        current = {j: float(positions[j]) for j in self.joints}
+
+        def solve(seed):
+            state = JointState()
+            state.header = measured.header
+            state.name = list(measured.name)
+            state.position = [float(seed.get(n, p)) for n, p in zip(measured.name, measured.position)]
+            first = all(abs(seed[j] - current[j]) < 1e-12 for j in self.joints)
+            timeout = self.ik_timeout if first else min(self.ik_timeout, 0.3)
+            return self._compute_ik_once(client, xyz, quat, state, timeout)
+
+        code, values, info = ik_margin.search(solve, current, self.ik_limits,
+                                              extra_seeds=self.ik_margin_seeds)
+        if code == 1:
+            flag = '' if info['ok'] else '  WARNING: below 0.05 rad, correction may stop at the bound'
+            print(f'  IK margin: {info["margin_rad"]:.3f} rad ({info["tightest_joint"]}), '
+                  f'travel {info["travel_rad"]:.2f} rad, {info["candidates"]} solution(s) from '
+                  f'{info["seeds_tried"]} seed(s){flag}', flush=True)
+        return code, values
+
+    def _compute_ik_once(self, client, xyz, quat, measured, timeout):
         request = GetPositionIK.Request()
         ik = request.ik_request
         ik.group_name = f'{self.arm}_arm'
@@ -735,14 +768,14 @@ class ObjectPlanner:
         ik.robot_state.joint_state = measured
         ik.robot_state.is_diff = True
         ik.avoid_collisions = True
-        ik.timeout = Duration(seconds=self.ik_timeout).to_msg()
+        ik.timeout = Duration(seconds=timeout).to_msg()
         ik.pose_stamped = PoseStamped()
         ik.pose_stamped.header.frame_id = 'pelvis'
         ik.pose_stamped.pose.position.x, ik.pose_stamped.pose.position.y, ik.pose_stamped.pose.position.z = xyz
         (ik.pose_stamped.pose.orientation.x, ik.pose_stamped.pose.orientation.y,
          ik.pose_stamped.pose.orientation.z, ik.pose_stamped.pose.orientation.w) = quat
         response = future_result(self.node, client.call_async(request),
-                                 self.ik_timeout + 7.0, 'IK')
+                                 timeout + 7.0, 'IK')
         code = int(response.error_code.val)
         if code != 1:
             return code, None
@@ -1513,6 +1546,10 @@ def add_motion_error_arguments(parser):
     parser.add_argument('--action-stage-log',
                         default=os.environ.get('G1_STAGE_LOG', stages.DEFAULT_ACTION_STAGE_LOG),
                         help='JSONL written by the action server (G1_STAGE_LOG)')
+    parser.add_argument('--ik-margin-seeds', type=int, default=12,
+                        help='KARIS_IK_MARGIN_V1: if the IK solution is <0.10 rad from a joint '
+                             'limit, try this many extra seeds and keep one with room for wrist '
+                             'correction (default 12; 0 = original single IK call)')
     parser.add_argument('--run-label', default='karis',
                         help='Label for this test round in the stage CSV, e.g. r0_baseline')
 
@@ -1526,6 +1563,8 @@ def validate_motion_error_arguments(parser, args):
         parser.error(str(exc))
     if str(args.stage_log).lower() in ('off', 'none', ''):
         args.stage_log = None
+    if not 0 <= args.ik_margin_seeds <= 40:
+        parser.error('--ik-margin-seeds must be 0..40')
     if not args.run_label or any(c in args.run_label for c in ',\n\r'):
         parser.error('--run-label must be non-empty without commas/newlines')
 
@@ -1533,14 +1572,32 @@ def validate_motion_error_arguments(parser, args):
 def print_motion_error_configuration(args):
     print(f'Motion-error round: label={args.run_label}, '
           f'joint goal tolerance=+-{args.goal_joint_tolerance:.4f}rad, '
-          'bias comp=({:+.2f},{:+.2f},{:+.2f})mm'.format(*args.bias_comp_mm))
+          'bias comp=({:+.2f},{:+.2f},{:+.2f})mm, '.format(*args.bias_comp_mm) +
+          f'IK margin seeds={args.ik_margin_seeds}')
     print(f'Stage error log: {args.stage_log or "off"}; action stages: {args.action_stage_log}')
+
+
+def arm_urdf_path():
+    """URDF with the physical joint limits (same file as the action server)."""
+    name = 'g1_29dof_with_inspire_hand_ftp.urdf'
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = os.path.join(get_package_share_directory('g1_description'), 'urdf', name)
+        if os.path.isfile(path):
+            return path
+    except Exception:  # noqa: BLE001 - fall back to the source tree
+        pass
+    path = os.path.join('/workspace/src/g1_description/urdf', name)
+    if os.path.isfile(path):
+        return path
+    raise RuntimeError(f'{name} not found (needed for --ik-margin-seeds)')
 
 
 def motion_error_kwargs(args):
     return dict(goal_joint_tolerance=args.goal_joint_tolerance,
                 bias_comp_mm=args.bias_comp_mm, stage_log=args.stage_log,
-                action_stage_log=args.action_stage_log, run_label=args.run_label)
+                action_stage_log=args.action_stage_log, run_label=args.run_label,
+                ik_margin_seeds=args.ik_margin_seeds)
 
 
 def main():
