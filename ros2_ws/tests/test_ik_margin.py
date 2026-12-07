@@ -126,9 +126,7 @@ class SourceContractTests(unittest.TestCase):
         planner = (SCRIPTS / 'test4.py').read_text(encoding='utf-8')
         ast.parse(planner)
         # Module-level helpers need os before they run (startup crashed once).
-        self.assertLess(planner.index('
-import os
-'), planner.index('IK_MARGIN_SEEDS = _ik_margin_seeds()'))
+        self.assertLess(planner.index('\nimport os\n'), planner.index('IK_MARGIN_SEEDS = _ik_margin_seeds()'))
         self.assertIn("os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')", planner)
         self.assertIn('ik_margin.search(solve, current, self.ik_limits', planner)
         once = planner[planner.index('    def _compute_ik_once('):]
