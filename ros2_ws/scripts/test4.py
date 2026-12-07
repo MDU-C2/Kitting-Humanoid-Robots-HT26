@@ -2144,7 +2144,6 @@ class ObjectPlanner:
         request.start_state.joint_state.name = list(self.joints)
         request.start_state.joint_state.position = [float(joints[j]) for j in self.joints]
         request.max_step = 0.005  # 5-mm vertical interpolation.
-        request.jump_threshold = 1.5
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
@@ -2153,14 +2152,35 @@ class ObjectPlanner:
         (waypoint.orientation.x, waypoint.orientation.y,
          waypoint.orientation.z, waypoint.orientation.w) = locked_quat
         request.waypoints = [waypoint]
-        response = future_result(self.node, client.call_async(request), 35.0,
-                                 f'{label}: vertical Cartesian plan')
-        trajectory = response.solution
-        jt = trajectory.joint_trajectory
-        fraction = float(response.fraction)
-        if (int(response.error_code.val) != 1 or not math.isfinite(fraction)
-                or fraction < 0.999 or len(jt.points) < 2
-                or not set(self.joints).issubset(set(jt.joint_names))):
+        # KARIS_DESCENT_JUMP_GUARD_V1: MoveIt's RELATIVE jump check (1.5 x mean
+        # step) falsely cut straight descents/lifts after the first 5 mm step
+        # (fraction 0.05-0.95) for poses that are fully solvable. Same pattern
+        # as the post-grip lift: if it is incomplete, retry with the relative
+        # check off and an ABSOLUTE per-step joint limit instead (0.20 rad per
+        # 5 mm; normal steps are ~0.01-0.05 rad), which still rejects IK flips.
+        for jump, guard in ((1.5, None), (0.0, 0.20)):
+            request.jump_threshold = jump
+            response = future_result(self.node, client.call_async(request), 35.0,
+                                     f'{label}: vertical Cartesian plan')
+            trajectory = response.solution
+            jt = trajectory.joint_trajectory
+            fraction = float(response.fraction)
+            complete = (int(response.error_code.val) == 1 and math.isfinite(fraction)
+                        and fraction >= 0.999 and len(jt.points) >= 2
+                        and set(self.joints).issubset(set(jt.joint_names)))
+            if complete and guard is not None:
+                idx = [jt.joint_names.index(j) for j in self.joints]
+                worst = max(abs(b.positions[i] - a.positions[i])
+                            for a, b in zip(jt.points, jt.points[1:]) for i in idx)
+                if worst > guard:
+                    raise RuntimeError(f'{label}: joint jump {worst:.3f} rad between '
+                                       f'waypoints (limit {guard:.2f}); likely IK branch '
+                                       'flip. No physical lowering or hand release requested.')
+                print(f'{label}: relative jump check cut the path; absolute check passed '
+                      f'(largest joint step {worst:.3f} rad <= {guard:.2f}).')
+            if complete:
+                break
+        if not complete:
             raise RuntimeError(f'{label}: incomplete/failed vertical descent '
                                f'(code={response.error_code.val}, '
                                f'fraction={fraction:.3f}, points={len(jt.points)}). '

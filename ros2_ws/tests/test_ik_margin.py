@@ -136,6 +136,12 @@ class SourceContractTests(unittest.TestCase):
         lift = checkpoint.index("'grasp->checkpoint (lift path)', grasp_joints")
         self.assertLess(lift, checkpoint.index('cands = self.lift_orientation_candidates()'))
         self.assertIn('cp_joints = dict(zip(end.joint_names, end.points[-1].positions))', checkpoint)
+        descent = planner[planner.index('    def plan_cartesian_descent_from_joint_positions('):]
+        descent = descent[:descent.index('    def check_refreshed_descent_preview(')]
+        # Relative check first; fallback only with an absolute per-step limit.
+        self.assertIn('for jump, guard in ((1.5, None), (0.0, 0.20)):', descent)
+        self.assertIn('if worst > guard:', descent)
+        self.assertIn('request.avoid_collisions = True', descent)
 
 
 if __name__ == '__main__':
