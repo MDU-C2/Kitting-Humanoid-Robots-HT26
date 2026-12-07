@@ -1878,7 +1878,7 @@ class ObjectPlanner:
                       f'({self.release_clearance*100:.0f} cm above hole center).')
             if abs(delta) > self.place_yaw_search_deg + 1e-6:
                 print(f'PLACE: symmetry candidate: hand rotated {delta:+.0f} deg '
-                      f'(part symmetric every {period:.0f} deg), wrist beside the slot.')
+                      '(rectangular part fits after 180 deg), wrist in front of the slot.')
             print(f'PLACE: trying wrist yaw {yaw_try:+.1f} deg '
                   f'(pickup yaw {pickup_yaw_deg:+.1f}, offset rotated by '
                   f'{yaw_try - pickup_yaw_deg:+.1f} deg) -> wrist target '

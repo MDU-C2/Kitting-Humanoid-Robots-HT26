@@ -154,6 +154,9 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('base = list(deltas)', place)
         self.assertIn('deltas += [180.0 + d for d in base]', place)
         self.assertNotIn('yaw_period_deg', place)
+        loop = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
+        loop = loop[:loop.index("print(f'PLACE: trying wrist yaw")]
+        self.assertNotIn('{period', loop)  # 'period' no longer exists here
         self.assertIn("parser.add_argument('--place-symmetry-search'", planner)
         sig = planner[planner.index('    def __init__(self, arm, height'):]
         call = planner[planner.index('client = ObjectPlanner('):]
