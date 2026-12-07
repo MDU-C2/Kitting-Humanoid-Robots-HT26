@@ -130,8 +130,7 @@ class SourceContractTests(unittest.TestCase):
         once = planner[planner.index('    def _compute_ik_once('):]
         self.assertIn('ik.avoid_collisions = True', once[:800])
         checkpoint = planner[planner.index('    def plan_checkpoint('):]
-        checkpoint = checkpoint[:checkpoint.index('
-    def ', 10)]
+        checkpoint = checkpoint[:checkpoint.index('\n    def ', 10)]
         lift = checkpoint.index("'grasp->checkpoint (lift path)', grasp_joints")
         self.assertLess(lift, checkpoint.index('cands = self.lift_orientation_candidates()'))
         self.assertIn('cp_joints = dict(zip(end.joint_names, end.points[-1].positions))', checkpoint)
