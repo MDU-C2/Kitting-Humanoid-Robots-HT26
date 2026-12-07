@@ -157,6 +157,21 @@ class SourceContractTests(unittest.TestCase):
         loop = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
         loop = loop[:loop.index("print(f'PLACE: trying wrist yaw")]
         self.assertNotIn('{period', loop)  # 'period' no longer exists here
+        # Close tray: joint-space lowering when the straight descent spins the
+        # wrist; the live re-plan goes to the REVIEWED end joints, same method.
+        self.assertIn('KARIS_PLACE_JOINT_LOWER_V1', planner)
+        self.assertIn("lower_mode: str = 'cartesian'", planner)
+        self.assertIn('mode=place.lower_mode,', planner)
+        self.assertIn('reviewed=place.descent_trajectory)', planner)
+        low = planner[planner.index('    def plan_place_lowering('):]
+        low = low[:low.index('    def check_refreshed_descent_preview(')]
+        self.assertIn('if swing <= self.PLACE_CARTESIAN_SWING_RAD:', low)
+        self.assertIn('self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)', low)
+        self.assertIn('raise last_exc', low)
+        self.assertIn("if p.z > start_z + 0.002 or p.z < target_xyz[2] - 0.002:", low)
+        self.assertIn('if worst_lat > self.PLACE_JOINT_LOWER_LATERAL_M:', low)
+        self.assertIn('if worst_rot > self.PLACE_JOINT_LOWER_ROT_DEG:', low)
+        self.assertIn('ik.avoid_collisions = True', once[:800])
         self.assertIn("parser.add_argument('--place-symmetry-search'", planner)
         sig = planner[planner.index('    def __init__(self, arm, height'):]
         call = planner[planner.index('client = ObjectPlanner('):]

@@ -76,7 +76,8 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Pose, PoseStamped
 from rcl_interfaces.srv import GetParameters
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
-from moveit_msgs.msg import Constraints, DisplayTrajectory, JointConstraint
+from moveit_msgs.msg import (Constraints, DisplayTrajectory, JointConstraint,
+                             RobotTrajectory)
 from moveit_msgs.srv import (GetCartesianPath, GetPositionFK, GetPositionIK,
                              GetStateValidity)
 from rclpy.action import ActionClient
@@ -277,6 +278,9 @@ class PlannedPlacement:
     # Object whose yaw the release wrist yaw was aligned to (re-checked on execute).
     align_id: object = None
     align_yaw_deg: object = None
+    # KARIS_PLACE_JOINT_LOWER_V1: 'cartesian' or 'joint'; the live re-plan uses
+    # the SAME method as the reviewed preview.
+    lower_mode: str = 'cartesian'
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -1892,8 +1896,10 @@ class ObjectPlanner:
                 else:
                     transfer, start_state = self.plan_joint_space_wrist_target(
                         'place/above_hole', above, place_quat)
-                    descent = self.plan_cartesian_descent_from_transfer(
-                        'place/lower', transfer, target_wrist, place_quat)
+                    predicted = dict(zip(transfer.joint_trajectory.joint_names,
+                                         transfer.joint_trajectory.points[-1].positions))
+                    descent, lower_mode = self.plan_place_lowering(
+                        'place/lower', predicted, target_wrist, place_quat)
                     self.check_segment_continuity(transfer, descent)
                     travel_target = above
             except RuntimeError as exc:
@@ -1904,7 +1910,8 @@ class ObjectPlanner:
                 print(f'  -> {exc}')
                 continue
             chosen = (yaw_try, transfer, start_state, descent, travel_target,
-                      target_wrist, place_quat)
+                      target_wrist, place_quat,
+                      'cartesian' if descent is None else lower_mode)
             break
         if chosen is None:
             raise RuntimeError(
@@ -1914,7 +1921,7 @@ class ObjectPlanner:
                 'MoveIt scene. No motion requested. Try a different hole, move the '
                 'tray closer, or --place-yaw-search 20.')
         (final_yaw, transfer, start_state, descent, travel_target,
-         target_wrist, place_quat) = chosen
+         target_wrist, place_quat, lower_mode) = chosen
         if abs(final_yaw - place_yaw) > 1e-6:
             print(f'PLACE: aligned yaw {place_yaw:+.1f} deg was unreachable; using '
                   f'{final_yaw:+.1f} deg ({final_yaw - place_yaw:+.1f} deg off alignment).')
@@ -1928,7 +1935,8 @@ class ObjectPlanner:
             hole_id, hole_xyz, object_target, target_wrist, travel_target,
             transfer, descent, time.monotonic(), current_wrist, place_quat,
             align_id=align_obj_id,
-            align_yaw_deg=(None if align_ref_yaw is None else align_ref_yaw))
+            align_yaw_deg=(None if align_ref_yaw is None else align_ref_yaw),
+            lower_mode=lower_mode)
         self.publish_placement_markers()
         display = DisplayTrajectory()
         display.trajectory_start = start_state
@@ -2020,9 +2028,10 @@ class ObjectPlanner:
                                   for j in self.joints)
                 print(f'place/lower: fresh post-transfer arm state, '
                       f'preview start delta={start_delta:.4f} rad.')
-                fresh_descent = self.plan_cartesian_descent_from_joint_positions(
+                fresh_descent, _ = self.plan_place_lowering(
                     'place/lower/live', arm_positions, place.target_wrist_xyz,
-                    place.wrist_quaternion)
+                    place.wrist_quaternion, mode=place.lower_mode,
+                    reviewed=place.descent_trajectory)
                 self.check_refreshed_descent_preview(place.descent_trajectory,
                                                      fresh_descent)
                 self.validate_trajectory_start(fresh_descent, label='place/lower/live')
@@ -2219,6 +2228,195 @@ class ObjectPlanner:
               f'velocity<={request.max_velocity_scaling_factor:.0%}, '
               f'acceleration<={request.max_acceleration_scaling_factor:.0%}).')
         return trajectory
+
+    # KARIS_PLACE_JOINT_LOWER_V1: with a close tray the wrist sits near a
+    # configuration where wrist_roll and wrist_yaw cancel each other. A straight
+    # Cartesian 5 cm lowering then spins them by ~1 rad in opposite directions,
+    # and a 0.01 rad different start (wrist correction) gives an endpoint up to
+    # 0.85 rad away, so the live re-plan never matched the reviewed preview
+    # (2026-12-07: stopped 5 cm above the slot, endpoint 0.23 rad off). In that
+    # case lower by joint interpolation to a collision-checked IK solution
+    # seeded from the start joints, and accept it only if FK of the whole path
+    # stays on the vertical line with the locked orientation.
+    PLACE_CARTESIAN_SWING_RAD = 0.35   # above this, try joint lowering
+    PLACE_JOINT_LOWER_MAX_TRAVEL = 0.80
+    PLACE_JOINT_LOWER_LATERAL_M = 0.003
+    PLACE_JOINT_LOWER_ROT_DEG = 2.0
+    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.20
+
+    def plan_place_lowering(self, label, joints, target_xyz, locked_quat, mode=None,
+                            reviewed=None):
+        """Return (trajectory, mode). mode None = choose (preview); otherwise
+        the reviewed method is used again (live) and never switched. For joint
+        lowering the live plan goes to the REVIEWED end joints (IK from a
+        slightly different seed lands elsewhere on the redundant arm)."""
+        if mode == 'joint':
+            goal = None
+            if reviewed is not None:
+                rjt = reviewed.joint_trajectory
+                goal = dict(zip(rjt.joint_names, rjt.points[-1].positions))
+            return self.plan_joint_lowering(label, joints, target_xyz, locked_quat,
+                                            goal=goal), 'joint'
+        cartesian = cart_exc = None
+        try:
+            cartesian = self.plan_cartesian_descent_from_joint_positions(
+                label, joints, target_xyz, locked_quat)
+        except RuntimeError as exc:
+            cart_exc = exc
+        if mode == 'cartesian':
+            if cartesian is None:
+                raise cart_exc
+            return cartesian, 'cartesian'
+        swing = None
+        if cartesian is not None:
+            jt = cartesian.joint_trajectory
+            idx = [list(jt.joint_names).index(j) for j in self.joints]
+            swing = max(abs(jt.points[-1].positions[i] - jt.points[0].positions[i])
+                        for i in idx)
+            if swing <= self.PLACE_CARTESIAN_SWING_RAD:
+                return cartesian, 'cartesian'
+            print(f'{label}: straight Cartesian lowering swings a joint by {swing:.2f} rad '
+                  f'(> {self.PLACE_CARTESIAN_SWING_RAD:.2f}; wrist near roll/yaw '
+                  'alignment); trying joint-space lowering.')
+        path_seeds = []
+        if cartesian is not None:
+            # The Cartesian end is a valid release solution; points part-way
+            # towards it seed KDL inside the same family with less travel.
+            end = dict(zip(jt.joint_names, jt.points[-1].positions))
+            for t in (0.3, 0.5, 0.7):
+                path_seeds.append({j: float(joints[j]) + t * (end[j] - float(joints[j]))
+                                   for j in self.joints})
+        try:
+            return self.plan_joint_lowering(label, joints, target_xyz, locked_quat,
+                                            extra_seeds=path_seeds), 'joint'
+        except RuntimeError as exc:
+            if cartesian is None:
+                raise RuntimeError(f'{cart_exc}; joint-space lowering also failed: {exc}')
+            print(f'{label}: joint-space lowering rejected ({exc}); keeping the '
+                  'Cartesian lowering.')
+            return cartesian, 'cartesian'
+
+    def plan_joint_lowering(self, label, joints, target_xyz, locked_quat, goal=None,
+                            extra_seeds=()):
+        start = {j: float(joints[j]) for j in self.joints}
+        if goal is not None:
+            goals = [{j: float(goal[j]) for j in self.joints}]
+        else:
+            client = self.service(GetPositionIK, '/compute_ik', timeout=5.0)
+            goals = []
+            seeds = []
+            for k in range(14):
+                seed = dict(start)
+                if k:
+                    for n, j in enumerate(self.joints):
+                        seed[j] += 0.04 * math.sin(1.7 * k + 2.3 * n)
+                seeds.append(seed)
+            seeds += [dict(x) for x in extra_seeds]
+            for seed in seeds:
+                state = JointState()
+                state.name = list(self.joints)
+                state.position = [seed[j] for j in self.joints]
+                code, values = self._compute_ik_once(client, target_xyz, locked_quat, state,
+                                                     min(self.ik_timeout, 0.5))
+                if code == 1:
+                    goals.append({j: float(values[j]) for j in self.joints})
+            if not goals:
+                raise RuntimeError(f'{label}: no collision-checked IK at the release pose')
+            goals.sort(key=lambda g: max(abs(g[j] - start[j]) for j in self.joints))
+        last_exc = None
+        for goal_joints in goals[:5]:
+            travel = max(abs(goal_joints[j] - start[j]) for j in self.joints)
+            if travel > self.PLACE_JOINT_LOWER_MAX_TRAVEL:
+                last_exc = RuntimeError(f'{label}: joint lowering needs {travel:.2f} rad '
+                                        f'(limit {self.PLACE_JOINT_LOWER_MAX_TRAVEL:.2f})')
+                break
+            trajectory, duration = self._min_jerk_trajectory(start, goal_joints, travel)
+            try:
+                self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)
+            except RuntimeError as exc:
+                last_exc = exc
+                continue
+            print(f'{label}: joint-space lowering planned '
+                  f'({len(trajectory.joint_trajectory.points)} points, {duration:.1f} s, '
+                  f'max joint change {travel:.2f} rad).')
+            return trajectory
+        raise last_exc
+
+    def _min_jerk_trajectory(self, start, goal, travel):
+        """Minimum-jerk joint interpolation; peak joint speed limited."""
+        duration = max(3.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
+        n = max(20, int(math.ceil(travel / 0.01)))
+        trajectory = RobotTrajectory()
+        jt = trajectory.joint_trajectory
+        jt.joint_names = list(self.joints)
+        for i in range(n + 1):
+            tau = i / n
+            s = 10*tau**3 - 15*tau**4 + 6*tau**5
+            ds = (30*tau**2 - 60*tau**3 + 30*tau**4) / duration
+            dds = (60*tau - 180*tau**2 + 120*tau**3) / duration**2
+            pt = JointTrajectoryPoint()
+            pt.positions = [start[j] + s * (goal[j] - start[j]) for j in self.joints]
+            pt.velocities = [ds * (goal[j] - start[j]) for j in self.joints]
+            pt.accelerations = [dds * (goal[j] - start[j]) for j in self.joints]
+            t_ns = int(round(tau * duration * 1e9))
+            pt.time_from_start.sec = t_ns // 1_000_000_000
+            pt.time_from_start.nanosec = t_ns % 1_000_000_000
+            jt.points.append(pt)
+        return trajectory, duration
+
+    def check_joint_lowering_path(self, label, trajectory, target_xyz, locked_quat):
+        """FK every waypoint: on the line from the start to the release pose
+        (vertical up to the measured start offset), locked orientation, no rise."""
+        jt = trajectory.joint_trajectory
+        client = self.service(GetPositionFK, '/compute_fk', timeout=5.0)
+        start = None
+        worst_lat = worst_rot = 0.0
+        last = None
+        for i, pt in enumerate(jt.points):
+            req = GetPositionFK.Request()
+            req.header.frame_id = 'pelvis'
+            req.fk_link_names = [f'{self.arm}_wrist_yaw_link']
+            req.robot_state.is_diff = True
+            req.robot_state.joint_state.name = list(jt.joint_names)
+            req.robot_state.joint_state.position = list(pt.positions)
+            ans = future_result(self.node, client.call_async(req), 5.0,
+                                f'{label}: FK waypoint {i}')
+            if int(ans.error_code.val) != 1 or not ans.pose_stamped:
+                raise RuntimeError(f'{label}: FK failed; cannot verify joint lowering')
+            pose = ans.pose_stamped[0].pose
+            p = pose.position
+            q = pose.orientation
+            if start is None:
+                start = (p.x, p.y, p.z)
+                if math.hypot(p.x - target_xyz[0], p.y - target_xyz[1]) > 0.010:
+                    raise RuntimeError(f'{label}: start is more than 10 mm sideways from '
+                                       'the release pose')
+                if p.z - target_xyz[2] < 0.01:
+                    raise RuntimeError(f'{label}: start is not above the release pose')
+            start_z = start[2]
+            frac = min(1.0, max(0.0, (start_z - p.z) / (start_z - target_xyz[2])))
+            ex = start[0] + frac * (target_xyz[0] - start[0])
+            ey = start[1] + frac * (target_xyz[1] - start[1])
+            worst_lat = max(worst_lat, math.hypot(p.x - ex, p.y - ey))
+            dot = abs(q.x*locked_quat[0] + q.y*locked_quat[1]
+                      + q.z*locked_quat[2] + q.w*locked_quat[3])
+            worst_rot = max(worst_rot, math.degrees(2.0 * math.acos(min(1.0, dot))))
+            if p.z > start_z + 0.002 or p.z < target_xyz[2] - 0.002:
+                raise RuntimeError(f'{label}: joint lowering leaves the height range '
+                                   f'at waypoint {i} (z={p.z:.4f})')
+            last = (p.x, p.y, p.z)
+        if worst_lat > self.PLACE_JOINT_LOWER_LATERAL_M:
+            raise RuntimeError(f'{label}: joint lowering drifts {worst_lat*1000:.1f} mm '
+                               f'sideways (limit {self.PLACE_JOINT_LOWER_LATERAL_M*1000:.0f} mm)')
+        if worst_rot > self.PLACE_JOINT_LOWER_ROT_DEG:
+            raise RuntimeError(f'{label}: joint lowering tilts the hand {worst_rot:.1f} deg '
+                               f'(limit {self.PLACE_JOINT_LOWER_ROT_DEG:.0f} deg)')
+        end_error = math.dist(last, target_xyz)
+        if end_error > 0.0015:
+            raise RuntimeError(f'{label}: joint lowering ends {end_error*1000:.1f} mm '
+                               'from the release pose')
+        print(f'{label}: joint lowering FK-checked at {len(jt.points)} waypoints: '
+              f'sideways <= {worst_lat*1000:.1f} mm, hand tilt <= {worst_rot:.2f} deg.')
 
     def check_refreshed_descent_preview(self, reviewed, refreshed):
         """Refuse an unreviewed endpoint change in the live-replanned descent.
