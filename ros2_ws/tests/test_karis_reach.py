@@ -116,22 +116,36 @@ class PlannerContractTests(unittest.TestCase):
         self.assertIn('import karis_reach', src)
         self.assertIn("parser.add_argument('--reach-check'", src)
         self.assertIn("parser.add_argument('--place-max-yaw-error', type=float, default=3.0", src)
-        # Pick: exact width grip from the map, no clamp; refused before planning
-        # when no empty slot can be placed exactly.
+        # The map only orders candidates; MoveIt IK (with joint margin) decides.
+        probe = src[src.index('    def reach_ik_ok('):]
+        probe = probe[:probe.index('\n    def ', 10)]
+        self.assertIn("self.compute_ik(client, xyz, quat, measured)", probe)
+        self.assertIn("self.require_joint_margin('reach check', values)", probe)
+        # Pick: exact width grip, map-preferred side first, verified with MoveIt;
+        # refused before planning when no empty slot can be placed exactly.
         grasp = src[src.index('    def grasp_yaw_offset_deg('):]
         grasp = grasp[:grasp.index('\n    def ', 10)]
         self.assertLess(grasp.index('karis_reach.grasp_headings(rpy[2])'),
                         grasp.index('fold_yaw_deg(rpy[2]'))
+        self.assertIn('self.order_by_map((p.x, p.y), wanted)', grasp)
+        self.assertIn('self.reach_ik_ok(', grasp)
+        self.assertNotIn('best_exact', grasp)
+        check = src[src.index('    def check_pick_placeable('):]
+        check = check[:check.index('\n    def ', 10)]
+        self.assertIn('self.reach_ik_ok(self.predicted_wrist(part, h), h,', check)
+        self.assertNotIn('best_exact', check)
         prep = src[src.index('    def prepare_pick('):]
         self.assertLess(prep.index('self.check_pick_placeable(object_id)'),
                         prep.index('self.make_plan(object_id)'))
-        # Place: exact heading or refusal; small deviations only within the limit;
-        # no 180 symmetry search on top of the map.
+        # Place: both exact slot headings (map order) +/- the allowed error,
+        # refusal with advice only after MoveIt finds nothing.
         place = src[src.index('    def plan_place('):]
         place = place[:place.index('\n    def ', 10)]
         self.assertIn('karis_reach.place_headings(align_ref_yaw - grip_err)', place)
-        self.assertIn("raise RuntimeError(self.reach_refusal(", place)
-        self.assertIn('deltas += [self.place_max_yaw_error, -self.place_max_yaw_error]', place)
+        self.assertIn('for h in ordered for d in small]', place)
+        self.assertIn('if chosen is None and reach_place:', place)
+        self.assertIn('self.reach_refusal(', place)
+        self.assertNotIn('best_exact', place)
         self.assertIn('if self.place_symmetry_search and not reach_place:', place)
         self.assertIn("pickup_part_yaw_raw_deg=picked_part_yaw_raw", src)
         self.assertIn("elif command == 'advise':", src)
