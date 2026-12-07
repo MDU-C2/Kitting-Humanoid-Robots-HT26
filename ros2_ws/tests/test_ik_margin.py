@@ -142,6 +142,11 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('for jump, guard in ((1.5, None), (0.0, 0.20)):', descent)
         self.assertIn('if worst > guard:', descent)
         self.assertIn('request.avoid_collisions = True', descent)
+        # Benchmark r1: object and place goals 0.001 rad, named poses keep 0.01.
+        self.assertIn("os.environ.get('KARIS_GOAL_JOINT_TOLERANCE', '0.001')", planner)
+        self.assertEqual(planner.count('tolerance_above = GOAL_JOINT_TOLERANCE_RAD'), 2)
+        named = planner[planner.index("c.name = f'karis_kit_{group}_{pose_name}'"):]
+        self.assertIn('j.tolerance_above = 0.01', named[:1500])
 
 
 if __name__ == '__main__':

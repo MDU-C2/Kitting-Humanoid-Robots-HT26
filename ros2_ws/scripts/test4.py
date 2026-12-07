@@ -105,6 +105,21 @@ def _ik_margin_seeds():
 
 
 IK_MARGIN_SEEDS = _ik_margin_seeds()
+
+
+# G1_PRECISE_PLACE_V1: object and place goals use a tight joint tolerance
+# around the IK solution. 0.01 rad gave ~2.9 mm wrist error from planning
+# alone; 0.001 brought it to ~0.3 mm (benchmark r1). Named poses keep 0.01.
+# KARIS_GOAL_JOINT_TOLERANCE overrides it (0.0005..0.05 rad).
+def _goal_joint_tolerance():
+    text = os.environ.get('KARIS_GOAL_JOINT_TOLERANCE', '0.001')
+    value = float(text)
+    if not math.isfinite(value) or not 0.0005 <= value <= 0.05:
+        raise SystemExit(f'KARIS_GOAL_JOINT_TOLERANCE must be 0.0005..0.05 rad, got {text}')
+    return value
+
+
+GOAL_JOINT_TOLERANCE_RAD = _goal_joint_tolerance()
 IK_URDF_NAME = 'g1_29dof_with_inspire_hand_ftp.urdf'
 
 
@@ -1094,8 +1109,8 @@ class ObjectPlanner:
             part = JointConstraint()
             part.joint_name = joint
             part.position = float(target_joint_goal[joint])
-            part.tolerance_above = 0.01
-            part.tolerance_below = 0.01
+            part.tolerance_above = GOAL_JOINT_TOLERANCE_RAD
+            part.tolerance_below = GOAL_JOINT_TOLERANCE_RAD
             part.weight = 1.0
             constraint.joint_constraints.append(part)
         goal.request.goal_constraints = [constraint]
@@ -2073,8 +2088,8 @@ class ObjectPlanner:
             c = JointConstraint()
             c.joint_name = joint
             c.position = float(joint_target[joint])
-            c.tolerance_above = 0.01
-            c.tolerance_below = 0.01
+            c.tolerance_above = GOAL_JOINT_TOLERANCE_RAD
+            c.tolerance_below = GOAL_JOINT_TOLERANCE_RAD
             c.weight = 1.0
             constraints.joint_constraints.append(c)
         goal.request.goal_constraints = [constraints]
