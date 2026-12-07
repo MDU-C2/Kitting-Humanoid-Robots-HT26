@@ -65,6 +65,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
