@@ -2161,6 +2161,18 @@
       <joint name="left_wrist_pitch_joint" value="0.097277"/>
       <joint name="left_wrist_yaw_joint" value="-0.013300"/>
   </group_state>
+  <!-- Mirror of right_arm 3_arm_ready (roll/yaw joints negated): hand raised to
+       the side, clear of the table. cuRobo FK: wrist (0.056, +0.3825, 0.236)
+       pelvis = right pose mirrored in y; collision-free plan from 2_arm_ready. -->
+  <group_state name="3_arm_ready" group="left_arm">
+      <joint name="left_shoulder_pitch_joint" value="0.593411"/>
+      <joint name="left_shoulder_roll_joint" value="0.802851"/>
+      <joint name="left_shoulder_yaw_joint" value="0.959931"/>
+      <joint name="left_elbow_joint" value="-0.0523598"/>
+      <joint name="left_wrist_roll_joint" value="0.610865"/>
+      <joint name="left_wrist_pitch_joint" value="-0.558505"/>
+      <joint name="left_wrist_yaw_joint" value="-0.0698131"/>
+  </group_state>
 
 
   <!-- Left Inspire FTP: Home -->

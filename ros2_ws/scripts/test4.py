@@ -92,6 +92,7 @@ from rclpy.time import Time
 from visualization_msgs.msg import Marker
 
 import karis_ik_margin as ik_margin
+import karis_reach
 
 # KARIS_IK_MARGIN_V1: if the first IK solution is <0.10 rad from a joint limit
 # (or IK fails from the current state), try KARIS_IK_MARGIN_SEEDS extra seeds
@@ -261,6 +262,8 @@ class CarriedObject:
     status: str  # 'grasped', 'lifted', or 'placement_reached'
     # Object yaw at pickup, folded to its symmetry period (deg); None if unknown.
     pickup_object_yaw_deg: object = None
+    # KARIS_REACH_V1: raw part long-axis yaw at pickup (deg, not folded).
+    pickup_part_yaw_raw_deg: object = None
 
 
 @dataclass
@@ -281,6 +284,11 @@ class PlannedPlacement:
     # KARIS_PLACE_JOINT_LOWER_V1: 'cartesian' or 'joint'; the live re-plan uses
     # the SAME method as the reviewed preview.
     lower_mode: str = 'cartesian'
+
+
+# Fine-tune of the part's release position (pelvis frame, m); also used by the
+# reach check so it looks at the same spot.
+PLACE_OFFSET_XY = (0.009, 0.009)
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -895,6 +903,146 @@ class ObjectPlanner:
         x, y, z, w = base_q
         return (c*x - t*y, t*x + c*y, c*z + t*w, c*w - t*z)
 
+    # ---- KARIS_REACH_V1 ------------------------------------------------------
+    def load_reach_maps(self):
+        self.reach_maps = {}
+        for arm in ('right', 'left'):
+            try:
+                self.reach_maps[arm] = karis_reach.ReachMap.load(arm)
+            except (OSError, ValueError) as exc:
+                print(f'REACH: no map for the {arm} arm ({exc}).')
+        if self.arm in self.reach_maps:
+            print(f'REACH: cuRobo reach maps loaded for {sorted(self.reach_maps)}; '
+                  'ratblock grips and placements use exact angles from the map.')
+
+    def reach_active(self):
+        return (getattr(self, 'reach_check', False) and self.yaw_reference_deg == 0.0
+                and self.arm in getattr(self, 'reach_maps', {}))
+
+    def is_ratblock(self, obj):
+        return self.normalized_class(getattr(obj, 'class_name', '')) == 'ratblockchamfer'
+
+    def reach_refusal(self, what, xy, headings, tray=None):
+        """Explain why a pick/place cannot be done exactly and what would work."""
+        lines = [f'REACH: the {self.arm} arm cannot {what} at ({xy[0]:+.3f}, {xy[1]:+.3f}) '
+                 f'with hand heading {" or ".join(f"{h:+.0f}" for h in headings)} deg '
+                 '(exact angle; cuRobo reach map). No motion requested.']
+        for arm, reach in self.reach_maps.items():
+            if arm != self.arm and karis_reach.best_exact(reach, xy[0], xy[1], headings):
+                lines.append(f'  -> the {arm} arm CAN: restart the planner with --arm {arm}.')
+        if tray is not None:
+            ref, tray_xy = tray
+            moves = karis_reach.tray_moves(self.reach_maps[self.arm], xy, ref, tray_xy)
+            if moves:
+                dx, dy, turn, _ = moves[0]
+                lines.append('  -> or move the tray: ' + karis_reach.describe_move(dx, dy, turn))
+        reach = self.reach_maps[self.arm]
+        lines.append(f'  {self.arm} arm reaches hand headings {reach.headings(*xy)} deg here.')
+        return '\n'.join(lines)
+
+    def place_reference(self, hole, hole_id):
+        """(ref_yaw, tray_xy) for a hole, as plan_place aligns it."""
+        label, ref, align_id = self.resolve_place_alignment(hole, hole_id)
+        if ref is None:
+            return None, None
+        tray_xy = (hole.pose.position.x, hole.pose.position.y)
+        if align_id is not None:
+            try:
+                tray, _ = self.find_object(align_id)
+                tray_xy = (tray.pose.position.x, tray.pose.position.y)
+            except RuntimeError:
+                pass
+        return ref, tray_xy
+
+    def empty_ratblock_holes(self):
+        msg = self.new_objects()
+        out = []
+        for o in msg.objects:
+            if not self.hole_matches_object_class(o, 'ratblock_chamfer'):
+                continue
+            if str(getattr(o, 'mode', '')).lower() not in ('empty', ''):
+                continue
+            age = float(getattr(o, 'age_s', math.nan))
+            if math.isfinite(age) and 0.0 <= age <= 2.0:
+                out.append(o)
+        return out
+
+    def check_pick_placeable(self, object_id):
+        """Refuse a ratblock pick when no empty slot can be placed exactly with
+        this arm (never hold a part that cannot be placed)."""
+        if not self.reach_active() or getattr(self, 'allow_unplaceable_pick', False):
+            return
+        holes = self.empty_ratblock_holes()
+        if not holes:
+            print('REACH: no empty ratblock slot detected; placement not checked.')
+            return
+        reasons = []
+        for hole in holes:
+            ref, tray_xy = self.place_reference(hole, hole.object_id)
+            if ref is None:
+                return  # no orientation to check against
+            xy = (hole.pose.position.x + PLACE_OFFSET_XY[0],
+                  hole.pose.position.y + PLACE_OFFSET_XY[1])
+            hit = karis_reach.best_exact(self.reach_maps[self.arm], xy[0], xy[1],
+                                         karis_reach.place_headings(ref),
+                                         self.place_max_yaw_error)
+            if hit is not None:
+                print(f'REACH: {hole.object_id} can be placed exactly with the {self.arm} arm '
+                      f'(hand heading {hit[0]:+.1f} deg).')
+                return
+            reasons.append(self.reach_refusal(f'place in {hole.object_id}', xy,
+                                              karis_reach.place_headings(ref), (ref, tray_xy)))
+        raise RuntimeError('PICK REFUSED: the part could be picked but not placed '
+                           'exactly.\n' + '\n'.join(reasons) +
+                           '\n(--allow-unplaceable-pick overrides this check.)')
+
+    def advise_reach(self):
+        """Read-only: which arm can pick each ratblock and place it in each empty
+        slot at the exact angle; tray moves when no arm can."""
+        if not getattr(self, 'reach_maps', None):
+            raise RuntimeError('No reach maps loaded.')
+        msg = self.new_objects()
+        parts = [o for o in msg.objects if self.is_ratblock(o)]
+        holes = self.empty_ratblock_holes()
+        print(f'ADVISE (cuRobo reach maps, exact angles, max place error '
+              f'{self.place_max_yaw_error:.0f} deg; nothing moves):')
+        for part in parts:
+            rpy = object_rpy_deg(part)
+            p = part.pose.position
+            if rpy is None:
+                print(f'  {part.object_id}: no orientation')
+                continue
+            for arm, reach in self.reach_maps.items():
+                hit = karis_reach.best_exact(reach, p.x, p.y, karis_reach.grasp_headings(rpy[2]))
+                print(f'  pick  {part.object_id:24s} {arm:5s}: '
+                      + (f'OK hand {hit[0]:+.0f} deg' if hit else
+                         f'NO (reachable headings {reach.headings(p.x, p.y)})'))
+        for hole in holes:
+            ref, tray_xy = self.place_reference(hole, hole.object_id)
+            if ref is None:
+                print(f'  {hole.object_id}: no slot orientation')
+                continue
+            xy = (hole.pose.position.x + PLACE_OFFSET_XY[0],
+                  hole.pose.position.y + PLACE_OFFSET_XY[1])
+            wanted = karis_reach.place_headings(ref)
+            any_ok = False
+            for arm, reach in self.reach_maps.items():
+                hit = karis_reach.best_exact(reach, xy[0], xy[1], wanted, self.place_max_yaw_error)
+                any_ok |= hit is not None
+                print(f'  place {hole.object_id:24s} {arm:5s}: '
+                      + (f'OK hand {hit[0]:+.0f} deg' if hit else
+                         f'NO (needs {wanted[0]:+.0f}/{wanted[1]:+.0f}, reachable '
+                         f'{reach.headings(*xy)})'))
+            for arm, reach in self.reach_maps.items():
+                moves = karis_reach.tray_moves(reach, xy, ref, tray_xy)
+                if moves and not karis_reach.best_exact(reach, xy[0], xy[1], wanted,
+                                                        self.place_max_yaw_error):
+                    dx, dy, turn, _ = moves[0]
+                    print(f'    tray move for the {arm} arm: '
+                          + karis_reach.describe_move(dx, dy, turn))
+            if not any_ok:
+                print(f'  -> {hole.object_id}: NO arm can place it exactly where the tray is now.')
+
     def grasp_yaw_offset_deg(self, obj):
         """Return the pelvis-Z hand yaw (deg) used for the grasp, plus object RPY.
 
@@ -910,6 +1058,19 @@ class ObjectPlanner:
             return self.fixed_hand_yaw_deg, rpy
         if not self.follow_object_yaw or rpy is None:
             return 0.0, rpy
+        if self.reach_active() and self.is_ratblock(obj):
+            # KARIS_REACH_V1: grip exactly across the width (part yaw +/- 90),
+            # choosing the side this arm can reach (cuRobo map). No clamp: a
+            # clamped hand grips the part off-axis and it is placed crooked.
+            p = obj.pose.position
+            wanted = karis_reach.grasp_headings(rpy[2])
+            hit = karis_reach.best_exact(self.reach_maps[self.arm], p.x, p.y, wanted)
+            if hit is None:
+                raise RuntimeError(self.reach_refusal('pick', (p.x, p.y), wanted))
+            print(f'REACH: grip across the width, hand heading {hit[0]:+.1f} deg '
+                  f'(part yaw {rpy[2]:+.1f}; options {wanted[0]:+.1f}/{wanted[1]:+.1f}; '
+                  f'map margin {hit[2]:.2f} rad).')
+            return hit[0], rpy
         offset = fold_yaw_deg(rpy[2] - self.yaw_reference_deg, self.yaw_period_deg)
         limited = max(-self.max_hand_yaw_deg, min(self.max_hand_yaw_deg, offset))
         if abs(limited - offset) > 1e-6:
@@ -1520,6 +1681,7 @@ class ObjectPlanner:
         self.placement = None
         self.load_srdf_states()
         self.service(GetCartesianPath, '/compute_cartesian_path', timeout=5.0)
+        self.check_pick_placeable(object_id)
         self.make_plan(object_id)
         cls = self.normalized_class(self.plan.object_reference.class_name)
         if cls != 'ratblockchamfer':
@@ -1553,6 +1715,7 @@ class ObjectPlanner:
         picked_xyz = None
         lift_hint = None
         picked_obj_yaw = None
+        picked_part_yaw_raw = None
         for trial in range(1, self.max_step_attempts + 1):
             print(f'PICK: reviewed approach attempt {trial}/{self.max_step_attempts}')
             try:
@@ -1565,6 +1728,7 @@ class ObjectPlanner:
                 _rpy = object_rpy_deg(self.plan.object_reference)
                 picked_obj_yaw = (None if _rpy is None else fold_yaw_deg(
                     _rpy[2] - self.yaw_reference_deg, self.yaw_period_deg))
+                picked_part_yaw_raw = None if _rpy is None else _rpy[2]
                 if self.execute(approval_command=('execute_pp' if auto_continue else
                                                   'execute_pick')):
                     break
@@ -1586,7 +1750,8 @@ class ObjectPlanner:
         self.carry = CarriedObject(object_id, expected_class, picked_xyz,
                                    (0.0, 0.0, 0.0),
                                    self.wrist_orientation(0.0), 'grasp_unknown',
-                                   pickup_object_yaw_deg=picked_obj_yaw)
+                                   pickup_object_yaw_deg=picked_obj_yaw,
+                                   pickup_part_yaw_raw_deg=picked_part_yaw_raw)
         if not self.run_named_step(f'{self.arm}_hand', 'grip_ratblock'):
             print('Grip outcome uncertain. Do not send another pick; inspect '
                   'the hand and recover the object manually.')
@@ -1806,8 +1971,7 @@ class ObjectPlanner:
             self.release_clearance, self.lift_height)
 
         # Fine-tune the object's placement position (pelvis frame)
-        place_offset_x = 0.009
-        place_offset_y = 0.009
+        place_offset_x, place_offset_y = PLACE_OFFSET_XY
         object_target = (object_target[0] + place_offset_x,
                          object_target[1] + place_offset_y,
                          object_target[2])
@@ -1844,20 +2008,55 @@ class ObjectPlanner:
                   '(no slots object / hole orientation); using wrist yaw 0 deg. '
                   'Give one with: place HOLE_ID align OBJECT_ID')
 
+        # KARIS_REACH_V1: exact slot angle from the reach map. The part is gripped
+        # across its width (hand = part axis +/- 90), so it is aligned when the
+        # hand heading is the slot reference (as the yaw above) minus the grip
+        # error, or that + 180 (the part is 180-deg symmetric). Refuse instead of
+        # placing crooked (2026-12-07: 10 deg off, part stuck 5 mm high).
+        reach_place = (self.reach_active() and align_ref_yaw is not None
+                       and self.carry.pickup_part_yaw_raw_deg is not None)
+        if reach_place:
+            grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
+                        + 90.0) % 180.0 - 90.0
+            wanted_set = karis_reach.place_headings(align_ref_yaw - grip_err)
+            hit = karis_reach.best_exact(self.reach_maps[self.arm], object_target[0],
+                                         object_target[1], wanted_set,
+                                         self.place_max_yaw_error)
+            if hit is None:
+                tray_xy = (hole_xyz[0], hole_xyz[1])
+                if align_obj_id is not None:
+                    try:
+                        tray, _ = self.find_object(align_obj_id)
+                        tray_xy = (tray.pose.position.x, tray.pose.position.y)
+                    except RuntimeError:
+                        pass
+                raise RuntimeError(self.reach_refusal(
+                    f'place in {hole_id}', object_target[:2], wanted_set,
+                    (align_ref_yaw, tray_xy)))
+            place_yaw = hit[0]
+            print(f'REACH: place hand heading {place_yaw:+.1f} deg (slot needs '
+                  f'{wanted_set[0]:+.1f} or {wanted_set[1]:+.1f}; grip error {grip_err:+.1f}; '
+                  f'angle error {hit[1]:.0f} deg; map margin {hit[2]:.2f} rad).')
+
         # Yaw candidates: the aligned yaw first, then small deviations, used only
-        # if MoveIt finds no IK for the aligned pose.
+        # if MoveIt finds no IK for the aligned pose. With the reach map only
+        # deviations within --place-max-yaw-error are allowed.
         deltas = [0.0]
-        step = 5.0
-        while self.place_yaw_search_deg >= step - 1e-9:
-            deltas += [step, -step]
-            step += 5.0
+        if reach_place:
+            if self.place_max_yaw_error > 0.0:
+                deltas += [self.place_max_yaw_error, -self.place_max_yaw_error]
+        else:
+            step = 5.0
+            while self.place_yaw_search_deg >= step - 1e-9:
+                deltas += [step, -step]
+                step += 5.0
         # KARIS_PLACE_SYMMETRY_V1: the ratblock is a rectangular block, so it
         # sits the same in its slot only after a 180 deg turn (NOT 90: a 90 deg
         # turn would not fit; --yaw-period stays the pick-side setting). Turning
         # the hand 180 deg moves the wrist from BEHIND the slot to IN FRONT of
         # it, which keeps a close tray away from the chest. Tried only after the
         # normal candidates.
-        if self.place_symmetry_search:
+        if self.place_symmetry_search and not reach_place:
             base = list(deltas)
             deltas += [180.0 + d for d in base]
         chosen = None
@@ -1880,7 +2079,7 @@ class ObjectPlanner:
                 print(f'PLACE: selected live hole {hole_id} at {hole_xyz} pelvis')
                 print(f'PLACE: estimated OBJECT CENTER at {object_target} '
                       f'({self.release_clearance*100:.0f} cm above hole center).')
-            if abs(delta) > self.place_yaw_search_deg + 1e-6:
+            if abs(delta) > max(self.place_yaw_search_deg, 90.0):
                 print(f'PLACE: symmetry candidate: hand rotated {delta:+.0f} deg '
                       '(rectangular part fits after 180 deg), wrist in front of the slot.')
             print(f'PLACE: trying wrist yaw {yaw_try:+.1f} deg '
@@ -3364,6 +3563,16 @@ def main():
     parser.add_argument('--place-yaw-search', type=float, default=10.0,
                         help='If the aligned release pose has no IK, also try yaw deviations up to '
                              'this many degrees in 5 deg steps (default 10; 0 = exact only).')
+    parser.add_argument('--reach-check', action=argparse.BooleanOptionalAction, default=True,
+                        help='KARIS_REACH_V1: use the cuRobo reach maps (karis_reach_maps/) to '
+                             'grip the ratblock exactly across its width, place it at the exact '
+                             'slot angle, refuse a pick that cannot be placed, and suggest the '
+                             'other arm or a tray move (default on).')
+    parser.add_argument('--place-max-yaw-error', type=float, default=3.0,
+                        help='Largest slot-angle error (deg) a ratblock placement may have when '
+                             'the reach check is on (default 3; the chamfer did not take 10).')
+    parser.add_argument('--allow-unplaceable-pick', action='store_true',
+                        help='Pick a ratblock even if no empty slot can be placed exactly.')
     parser.add_argument('--place-symmetry-search', action=argparse.BooleanOptionalAction,
                         default=True,
                         help='If no release pose is reachable, also try the hand turned 180 deg '
@@ -3396,6 +3605,8 @@ def main():
                              '/workspace/karis_goal_logs/<arm>_execution_accuracy.csv; '
                              'one row per successful measured execution with bullseye SVG and 3D HTML')
     args = parser.parse_args()
+    if not math.isfinite(args.place_max_yaw_error) or not 0.0 <= args.place_max_yaw_error <= 10.0:
+        parser.error('--place-max-yaw-error must be in [0,10] degrees')
     # Read each default from the selected arm, while allowing independent CLI
     # overrides for X, Y, Z. Never silently replace operator offsets during IK
     # search unless --max-ik-trials is explicitly raised above 1.
@@ -3538,11 +3749,17 @@ def main():
                                args.place_velocity_scaling, args.place_acceleration_scaling,
                                args.arrival_tolerance, args.release_tolerance,
                                args.side_offset_per_deg, args.backoff_per_deg)
+        client.reach_check = bool(args.reach_check)
+        client.place_max_yaw_error = float(args.place_max_yaw_error)
+        client.allow_unplaceable_pick = bool(args.allow_unplaceable_pick)
+        client.reach_maps = {}
+        if client.reach_check:
+            client.load_reach_maps()
         print('\nKARIS → MoveIt interactive REVIEW & EXECUTE')
         print('Commands: list | pick OBJECT_ID | execute_pp | execute_pick | retry_lift | '
               'recover_place | adopt_held | release | '
               'place HOLE_ID | execute_place | OBJECT_ID | plan OBJECT_ID | '
-              'plan-class CLASS_NAME | execute | discard | quit')
+              'plan-class CLASS_NAME | execute | discard | advise | quit')
         print('Automatic ratblock_chamfer: pick OBJECT_ID -> review pickup -> '
               'execute_pp (automatically match unique hole, pick, lift, place, release)')
         print('Manual kitting: OBJECT_ID (or pick OBJECT_ID) -> review -> execute_pick -> '
@@ -3567,6 +3784,8 @@ def main():
             try:
                 if command in ('list', 'ls'):
                     client.list_objects()
+                elif command == 'advise':
+                    client.advise_reach()
                 elif command.startswith('pick '):
                     name = command[len('pick '):].strip()
                     if name:
