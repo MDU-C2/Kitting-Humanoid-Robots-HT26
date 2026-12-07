@@ -187,6 +187,19 @@ class HeadlessMoveItAction(Node):
         # G1_CORRECTION_SPEED_CATCHUP_V1: 1 = also tolerate a joint closing its
         # existing lag towards the command (<=0.04rad, <=10 samples).
         self.correction_speed_catchup = correction_speed_catchup_enabled()
+        # G1_CORRECTION_FALLBACK_BAND_V1: when correction ends WITHOUT reaching
+        # the precise band only because it ran out of passes/time or stopped
+        # improving (not on a safety stop), accept the goal if the measured
+        # wrist is within this looser band and calm. 0 (default) = off, the
+        # goal aborts as before. run_g1_precise.sh uses the original
+        # pre-correction band 5 mm / 2 deg.
+        self.correction_fallback_pos = float(os.environ.get('G1_CORRECTION_FALLBACK_POS_TOL_M', '0'))
+        self.correction_fallback_rot = math.radians(
+            float(os.environ.get('G1_CORRECTION_FALLBACK_ROT_TOL_DEG', '0')))
+        if not (0.0 <= self.correction_fallback_pos <= 0.01
+                and 0.0 <= self.correction_fallback_rot <= math.radians(3.0)):
+            raise ValueError('G1_CORRECTION_FALLBACK_POS_TOL_M must be 0..0.01 and '
+                             'G1_CORRECTION_FALLBACK_ROT_TOL_DEG 0..3')
         # G1_SUCCESS_HOLD_MODE_V1: what XR holds after an ordinary success.
         # measured (default, original): HOLD captures the measured joints, so
         # only gravity feed-forward holds the arm and any residual error stays.
@@ -209,7 +222,9 @@ class HeadlessMoveItAction(Node):
             f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}; '
             f'speed catch-up={"on (lag<=0.04rad, 10 samples, 0.45rad/s)" if self.correction_speed_catchup else "off"}; '
             f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}; '
-            f'lead limit={getattr(self, "correction_lead_limit", 0.0):.4f}rad')
+            f'lead limit={getattr(self, "correction_lead_limit", 0.0):.4f}rad; '
+            f'fallback band={self.correction_fallback_pos*1000:.1f}mm/'
+            f'{math.degrees(self.correction_fallback_rot):.1f}deg (0=off)')
         self.get_logger().warn(
             f'G1 goal check mode={self.goal_check_mode}; wrist frame=torso_link; '
             f'wrist limits={self.wrist_pos_limit*1000:.1f}mm, '
@@ -280,7 +295,7 @@ class HeadlessMoveItAction(Node):
             if goal.is_cancel_requested:
                 return 'cancel', seq, current_cmd
             if time.monotonic() - overall_start > 8.0:
-                raise CorrectionError('Wrist correction exceeded 8-second time budget')
+                return 'unconverged:Wrist correction exceeded 8-second time budget', seq, current_cmd
             _, actual, dq = state()
             while not speed_ok(dq, 'Measured joint speed above 0.12rad/s before correction', actual, current_cmd):
                 time.sleep(0.02)  # filtered mode only: re-sample until calm or abort
@@ -421,10 +436,9 @@ class HeadlessMoveItAction(Node):
                 # repeated offsets when no joint responded or error worsens.
                 encoder_step = np.max(np.abs(np.asarray(actual) - micro_before_measured))
                 if low_progress_passes >= 1 or encoder_step < 0.0005 or not len(informative):
-                    raise CorrectionError(
-                        f'Wrist correction stalled after pass {pass_num}: '
-                        f'improvement={improvement*1000:.3f}mm_equiv '
-                        '(minimum 0.100mm_equiv)')
+                    return (f'unconverged:Wrist correction stalled after pass {pass_num}: '
+                            f'improvement={improvement*1000:.3f}mm_equiv '
+                            '(minimum 0.100mm_equiv)'), seq, current_cmd
                 low_progress_passes += 1
                 self.get_logger().warn(
                     f'WRIST_ADAPTIVE_RETRY pass={pass_num} '
@@ -433,7 +447,7 @@ class HeadlessMoveItAction(Node):
                     'allowing one further correction within existing limits')
             else:
                 low_progress_passes = 0
-        raise CorrectionError('Wrist correction reached 5-pass safety limit without converging')
+        return 'unconverged:Wrist correction reached 5-pass safety limit without converging', seq, current_cmd
 
     def _new_stage_record(self, goal):
         # G1_STAGE_LOG_V1: never allowed to prevent execution.
@@ -707,6 +721,9 @@ class HeadlessMoveItAction(Node):
                         self.get_logger().warn(f'WRIST_CORRECTION_PREVIEW_UNAVAILABLE: {diagnostic}')
                 elif self.wrist_correction_mode == 'execute':
                     outcome, seq, corrected_q = self._correct_wrist(goal, final_q, active_wrists, seq)
+                    partial = outcome.startswith('unconverged:')
+                    if partial and self.correction_fallback_pos <= 0.0:
+                        raise CorrectionError(outcome.split(':', 1)[1])
                     if outcome == 'cancel':
                         _, actual, _ = state()
                         send(actual, 'hold', seq)
@@ -722,6 +739,29 @@ class HeadlessMoveItAction(Node):
                     state_after, actual, dq = state()
                     success, _, corrected_errors = self.wrist_corrector.metrics(
                         final_q, actual, active_wrists)
+                    if partial:
+                        within = all(corrected_errors[w][0] <= self.correction_fallback_pos
+                                     and corrected_errors[w][1] <= self.correction_fallback_rot
+                                     for w in active_wrists)
+                        if state_after.get('source') != 'hold' or not within or np.max(np.abs(dq)) > 0.12:
+                            raise CorrectionError(outcome.split(':', 1)[1] + ' (outside the '
+                                                  'fallback band or not calm)')
+                        description = ' '.join(
+                            f'{w}={corrected_errors[w][0]*1000:.2f}mm/'
+                            f'{math.degrees(corrected_errors[w][1]):.2f}deg' for w in active_wrists)
+                        self.get_logger().warn(
+                            f'WRIST_CORRECTION_PARTIAL: {description} within fallback band '
+                            f'{self.correction_fallback_pos*1000:.1f}mm/'
+                            f'{math.degrees(self.correction_fallback_rot):.1f}deg '
+                            f'({outcome.split(":", 1)[1]}), HOLD verified')
+                        mark('corrected', actual)
+                        note(outcome='corrected_partial', hold='corrected_target',
+                             corrected_q=corrected_q.tolist())
+                        goal.succeed()
+                        result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
+                        result.error_string = ('Wrist within fallback band after bounded correction; '
+                                               'XR corrected HOLD verified')
+                        return result
                     if state_after.get('source') != 'hold' or not success or np.max(np.abs(dq)) > 0.12:
                         raise CorrectionError('Wrist drifted after retained HOLD; goal cannot be confirmed')
                     description = ' '.join(

@@ -31,6 +31,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag, >0.30 rad/s when not catching up or >0.45 rad/s when catching up still abort (0 = filter only) |
+| Correction fallback band | `run_g1_precise.sh` (`G1_CORRECTION_FALLBACK_POS_TOL_M=0.005`, `..._ROT_TOL_DEG=2.0`) | if correction runs out of passes/time or stops improving before 2 mm / 1°, the goal still succeeds when the held wrist is within the original 5 mm / 2° band and calm (`WRIST_CORRECTION_PARTIAL`); safety stops still abort (0 = off) |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
 Any value can still be overridden by putting it in front of the command.
@@ -163,3 +164,22 @@ must not move between the tag view, the slot view and the inspection.
 Open points (perception side): `wrist_to_tag` calibration, AprilTag `size` =
 edge of the inner 5×5 white square (≈ 0.0235 m for a 42.3 mm 41h12 tag),
 FoundationPose accuracy on a part partly hidden by the fingers.
+
+## Kitting planner (`test4.py`, started by `karis_object_planner_launch.sh`)
+
+First full kitting test with the precise pipeline (2026-12-07):
+- The approach to the checkpoint above the part ended 8.2 mm off; correction
+  reached 3.2 mm in 5 passes, the goal aborted and the pick stopped (and the
+  part was no longer detected under the hand). Hence the fallback band above.
+- The straight checkpoint->grasp descent failed at fraction 0.05-0.95 for
+  reachable parts. Not collisions (the planning scene is empty) and not joint
+  limits: MoveIt's RELATIVE jump check (1.5 x mean step) cut the path after
+  the first step. The descent now retries with that check off and an
+  ABSOLUTE limit of 0.20 rad per 5 mm step (observed 0.02 rad), the same
+  pattern as the existing post-grip lift.
+- The checkpoint is the end of the straight lift from the grasp joints, so
+  the descent returns along the same path; the grasp IK uses the joint-margin
+  seed search (`KARIS_IK_MARGIN_SEEDS`).
+- MoveIt has no table in its scene: the joint-space move to the checkpoint is
+  not checked against the table. Start from `3_arm_ready` (hand up, to the
+  side); an approach from a low pose hit the table once.
