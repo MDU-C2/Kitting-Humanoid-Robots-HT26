@@ -39,10 +39,18 @@ export G1_SUCCESS_HOLD_MODE="${G1_SUCCESS_HOLD_MODE:-target}"
 export G1_MOVEIT_GOAL_MARGIN_S="${G1_MOVEIT_GOAL_MARGIN_S:-30}"
 # Tolerate short stick-slip speed spikes during correction (3 samples / 0.30 rad/s hard).
 export G1_CORRECTION_SPEED_FILTER="${G1_CORRECTION_SPEED_FILTER:-1}"
+# A joint closing its existing lag towards the command may move fast for <=10 samples
+# (<=0.45 rad/s; otherwise 0.30 rad/s stays the hard limit).
+export G1_CORRECTION_SPEED_CATCHUP="${G1_CORRECTION_SPEED_CATCHUP:-1}"
 # Prefer elbow/wrist over the gravity-loaded shoulder during correction.
 export G1_CORRECTION_JOINT_COST="${G1_CORRECTION_JOINT_COST:-shoulder_pitch=4,shoulder_roll=2}"
-# Anti-windup: a stuck joint may lag its correction command by at most 6 mrad.
-export G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.006}"
+# Anti-windup: a stuck joint may lag its correction command by at most 12 mrad
+# (p5 logs: stuck joints release at 4-12 mrad wrist, 8-20 mrad shoulder).
+export G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.012}"
+# If correction runs out of passes/time without reaching 2 mm / 1 deg, accept
+# the goal within the original pre-correction band (safety stops still abort).
+export G1_CORRECTION_FALLBACK_POS_TOL_M="${G1_CORRECTION_FALLBACK_POS_TOL_M:-0.005}"
+export G1_CORRECTION_FALLBACK_ROT_TOL_DEG="${G1_CORRECTION_FALLBACK_ROT_TOL_DEG:-2.0}"
 
 if [[ "$G1_WRIST_CORRECTION_MODE" == execute && \
       "${G1_WRIST_CORRECTION_OPERATOR_ACK:-}" != G1_WRIST_CORRECTION_SUPERVISED ]]; then
@@ -58,5 +66,7 @@ fi
 echo "G1 precise profile: band=${G1_WRIST_POS_TOL_M} m / ${G1_WRIST_ROT_TOL_DEG} deg;" \
      "correction=${G1_WRIST_CORRECTION_MODE}; hold=${G1_SUCCESS_HOLD_MODE};" \
      "moveit_margin=${G1_MOVEIT_GOAL_MARGIN_S} s; speed_filter=${G1_CORRECTION_SPEED_FILTER};" \
-     "joint_cost=${G1_CORRECTION_JOINT_COST}; lead_limit=${G1_CORRECTION_LEAD_LIMIT}"
+     "catchup=${G1_CORRECTION_SPEED_CATCHUP};" \
+     "joint_cost=${G1_CORRECTION_JOINT_COST}; lead_limit=${G1_CORRECTION_LEAD_LIMIT};" \
+     "fallback=${G1_CORRECTION_FALLBACK_POS_TOL_M} m / ${G1_CORRECTION_FALLBACK_ROT_TOL_DEG} deg"
 exec bash "$(dirname "$0")/run_g1.sh" "$@"

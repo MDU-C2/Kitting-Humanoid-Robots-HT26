@@ -27,9 +27,11 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
 | Correction joint cost | `run_g1_precise.sh` (`G1_CORRECTION_JOINT_COST`) | `shoulder_pitch=4,shoulder_roll=2`: correction prefers elbow and wrist over the gravity-loaded shoulder (empty = original) |
-| Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.006 rad: a joint that has not followed the correction may be commanded at most 6 mrad ahead of where it actually moved (0 = original) |
+| Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.012 rad: a joint that has not followed the correction may be commanded at most 12 mrad ahead of where it actually moved (0 = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
+| Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag, >0.30 rad/s when not catching up or >0.45 rad/s when catching up still abort (0 = filter only) |
+| Correction fallback band | `run_g1_precise.sh` (`G1_CORRECTION_FALLBACK_POS_TOL_M=0.005`, `..._ROT_TOL_DEG=2.0`) | if correction runs out of passes/time or stops improving before 2 mm / 1°, the goal still succeeds when the held wrist is within the original 5 mm / 2° band and calm (`WRIST_CORRECTION_PARTIAL`); safety stops still abort (0 = off) |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
 Any value can still be overridden by putting it in front of the command.
@@ -75,6 +77,38 @@ static friction on the logged goals: no limit 1/12 converged (11 slips),
 6 mrad 12/12 with the largest jump 6 mrad, 5 and 4 mrad stalled (3/12, 4/12).
 Without friction 6 mrad changes nothing (12/12). Logged in the banner as
 `lead_limit`.
+
+Why the speed catch-up: p6 (2026-12-07) reached 13/14 goals, wrist mean
+1.34 mm (p5 1.43). The one abort, `right_rotated`, was not wind-up: the wrist
+roll already lagged its goal by 24 mrad when the trajectory ended (friction),
+and the first 6 mrad correction step released it. It then closed that gap at
+0.17-0.21 rad/s for 3 samples and the speed filter aborted. That motion is
+bounded by a gap that already exists, so it is now tolerated while every fast
+joint moves towards its command, still lags it (>1 mrad) and the lag is
+≤0.04 rad, for at most 10 samples in a row. Moving away from or past the
+command, a larger lag, more than 10 samples or one sample >0.30 rad/s abort
+as before; the 0.15 rad tracking watchdogs are unchanged. Tolerated samples
+are logged as `WRIST_CORRECTION_SPEED_SPIKE ... catching up lag=...`.
+
+Why 12 mrad and not 6 (p7, 2026-12-07): with catch-up on, p7 had no speed
+aborts but 11/14 goals; the 3 aborts hit the 5-pass limit. In p6 and p7 the
+stuck joints ended almost every slow goal at exactly 5.8-6.0 mrad lead with
+~0 encoder motion: the limit held them just below breakaway, and the wrist
+joints alone cannot remove a position error (right_far: 6.6 -> 6.4 mm in 5
+passes). In p5 (no limit) stuck joints released at 4-12 mrad (wrist) and
+8-20 mrad (shoulder); 20 of 23 releases were at <=12.5 mrad, jumping 2-15
+mrad. Trajectory lag (<=~25 mrad) + 12 mrad lead stays within the 0.04 rad
+catch-up window, so such a release is tolerated and anything larger still
+aborts. The 6 mrad simulation result above assumed breakaway at 2-6 mrad,
+which the robot logs show is too low.
+
+Why 0.45 rad/s while catching up (p8, 2026-12-07): with the 12 mrad lead
+limit p8 reached 13/14, no goal needed more than 4 passes (no 5-pass aborts)
+and corrected goals averaged 1.15 mm. The one abort was a wrist roll
+releasing at 0.324 rad/s towards its command, just over the 0.30 hard limit
+(earlier maximum 0.291). A catching-up joint may now reach 0.45 rad/s; the
+motion is still bounded by its lag (<=0.04 rad, ~0.1 s). Not catching up,
+0.30 rad/s remains the hard limit.
 
 ## Start
 
@@ -130,3 +164,22 @@ must not move between the tag view, the slot view and the inspection.
 Open points (perception side): `wrist_to_tag` calibration, AprilTag `size` =
 edge of the inner 5×5 white square (≈ 0.0235 m for a 42.3 mm 41h12 tag),
 FoundationPose accuracy on a part partly hidden by the fingers.
+
+## Kitting planner (`test4.py`, started by `karis_object_planner_launch.sh`)
+
+First full kitting test with the precise pipeline (2026-12-07):
+- The approach to the checkpoint above the part ended 8.2 mm off; correction
+  reached 3.2 mm in 5 passes, the goal aborted and the pick stopped (and the
+  part was no longer detected under the hand). Hence the fallback band above.
+- The straight checkpoint->grasp descent failed at fraction 0.05-0.95 for
+  reachable parts. Not collisions (the planning scene is empty) and not joint
+  limits: MoveIt's RELATIVE jump check (1.5 x mean step) cut the path after
+  the first step. The descent now retries with that check off and an
+  ABSOLUTE limit of 0.20 rad per 5 mm step (observed 0.02 rad), the same
+  pattern as the existing post-grip lift.
+- The checkpoint is the end of the straight lift from the grasp joints, so
+  the descent returns along the same path; the grasp IK uses the joint-margin
+  seed search (`KARIS_IK_MARGIN_SEEDS`).
+- MoveIt has no table in its scene: the joint-space move to the checkpoint is
+  not checked against the table. Start from `3_arm_ready` (hand up, to the
+  side); an approach from a low pose hit the table once.

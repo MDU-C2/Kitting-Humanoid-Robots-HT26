@@ -65,6 +65,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -75,7 +76,8 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Pose, PoseStamped
 from rcl_interfaces.srv import GetParameters
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
-from moveit_msgs.msg import Constraints, DisplayTrajectory, JointConstraint
+from moveit_msgs.msg import (Constraints, DisplayTrajectory, JointConstraint,
+                             RobotTrajectory)
 from moveit_msgs.srv import (GetCartesianPath, GetPositionFK, GetPositionIK,
                              GetStateValidity)
 from rclpy.action import ActionClient
@@ -88,6 +90,53 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 from tf2_ros import Buffer, TransformListener
 from rclpy.time import Time
 from visualization_msgs.msg import Marker
+
+import karis_ik_margin as ik_margin
+import karis_reach
+
+# KARIS_IK_MARGIN_V1: if the first IK solution is <0.10 rad from a joint limit
+# (or IK fails from the current state), try KARIS_IK_MARGIN_SEEDS extra seeds
+# (default 12, 0 = original single call) for the SAME wrist pose and keep a
+# solution with room to move (see karis_ik_margin.py).
+def _ik_margin_seeds():
+    text = os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')
+    value = int(text)
+    if not 0 <= value <= 40:
+        raise SystemExit(f'KARIS_IK_MARGIN_SEEDS must be 0..40, got {text}')
+    return value
+
+
+IK_MARGIN_SEEDS = _ik_margin_seeds()
+
+
+# G1_PRECISE_PLACE_V1: object and place goals use a tight joint tolerance
+# around the IK solution. 0.01 rad gave ~2.9 mm wrist error from planning
+# alone; 0.001 brought it to ~0.3 mm (benchmark r1). Named poses keep 0.01.
+# KARIS_GOAL_JOINT_TOLERANCE overrides it (0.0005..0.05 rad).
+def _goal_joint_tolerance():
+    text = os.environ.get('KARIS_GOAL_JOINT_TOLERANCE', '0.001')
+    value = float(text)
+    if not math.isfinite(value) or not 0.0005 <= value <= 0.05:
+        raise SystemExit(f'KARIS_GOAL_JOINT_TOLERANCE must be 0.0005..0.05 rad, got {text}')
+    return value
+
+
+GOAL_JOINT_TOLERANCE_RAD = _goal_joint_tolerance()
+IK_URDF_NAME = 'g1_29dof_with_inspire_hand_ftp.urdf'
+
+
+def arm_urdf_path():
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = os.path.join(get_package_share_directory('g1_description'), 'urdf', IK_URDF_NAME)
+        if os.path.isfile(path):
+            return path
+    except Exception:  # noqa: BLE001 - fall back to the source tree
+        pass
+    path = os.path.join('/workspace/src/g1_description/urdf', IK_URDF_NAME)
+    if os.path.isfile(path):
+        return path
+    raise RuntimeError(f'{IK_URDF_NAME} not found (needed for KARIS_IK_MARGIN_SEEDS)')
 
 TOPIC = '/karis/object_poses_base'
 ARM_PARTS = (
@@ -213,6 +262,8 @@ class CarriedObject:
     status: str  # 'grasped', 'lifted', or 'placement_reached'
     # Object yaw at pickup, folded to its symmetry period (deg); None if unknown.
     pickup_object_yaw_deg: object = None
+    # KARIS_REACH_V1: raw part long-axis yaw at pickup (deg, not folded).
+    pickup_part_yaw_raw_deg: object = None
 
 
 @dataclass
@@ -230,6 +281,14 @@ class PlannedPlacement:
     # Object whose yaw the release wrist yaw was aligned to (re-checked on execute).
     align_id: object = None
     align_yaw_deg: object = None
+    # KARIS_PLACE_JOINT_LOWER_V1: 'cartesian' or 'joint'; the live re-plan uses
+    # the SAME method as the reviewed preview.
+    lower_mode: str = 'cartesian'
+
+
+# Fine-tune of the part's release position (pelvis frame, m); also used by the
+# reach check so it looks at the same spot.
+PLACE_OFFSET_XY = (0.009, 0.009)
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -548,6 +607,7 @@ class ObjectPlanner:
                  approach_checkpoint_height=0.10,
                  align_place_yaw=True, max_place_yaw_deg=30.0,
                  place_align_object=None, place_yaw_search_deg=10.0,
+                 place_symmetry_search=True,
                  place_checkpoint_height=0.06,
                  place_velocity_scaling=0.40, place_acceleration_scaling=0.25,
                  arrival_tolerance_rad=0.05, release_tolerance=0.010,
@@ -592,6 +652,7 @@ class ObjectPlanner:
         self.max_place_yaw_deg = max_place_yaw_deg
         self.place_align_object = place_align_object
         self.place_yaw_search_deg = place_yaw_search_deg
+        self.place_symmetry_search = bool(place_symmetry_search)
         # Checkpoint ABOVE the release pose (m): the arm first goes there, then
         # descends straight to the release pose (staged strategy).
         self.place_checkpoint_height = place_checkpoint_height
@@ -842,6 +903,189 @@ class ObjectPlanner:
         x, y, z, w = base_q
         return (c*x - t*y, t*x + c*y, c*z + t*w, c*w - t*z)
 
+    # ---- KARIS_REACH_V1 ------------------------------------------------------
+    def load_reach_maps(self):
+        self.reach_maps = {}
+        for arm in ('right', 'left'):
+            try:
+                self.reach_maps[arm] = karis_reach.ReachMap.load(arm)
+            except (OSError, ValueError) as exc:
+                print(f'REACH: no map for the {arm} arm ({exc}).')
+        if self.arm in self.reach_maps:
+            print(f'REACH: cuRobo reach maps loaded for {sorted(self.reach_maps)}; '
+                  'ratblock grips and placements use exact angles from the map.')
+
+    def reach_active(self):
+        return (getattr(self, 'reach_check', False) and self.yaw_reference_deg == 0.0
+                and self.arm in getattr(self, 'reach_maps', {}))
+
+    def is_ratblock(self, obj):
+        return self.normalized_class(getattr(obj, 'class_name', '')) == 'ratblockchamfer'
+
+    def order_by_map(self, xy, headings):
+        """Wanted headings, the ones the cuRobo map calls reachable first (largest
+        margin), then the rest by distance to the map's reachable window. The
+        map is conservative near the body (sphere model), so MoveIt decides."""
+        reach = self.reach_maps[self.arm]
+        window = reach.headings(*xy)
+
+        def key(h):
+            m = reach.margin(xy[0], xy[1], h)
+            if m is not None:
+                return (0, -m)
+            gap = min((karis_reach.ang_diff(h, w) for w in window), default=999.0)
+            return (1, gap)
+        return sorted(headings, key=key)
+
+    def reach_ik_ok(self, wrist_xyz, heading, rise):
+        """MoveIt check that decides: collision-checked IK (margin search) at the
+        wrist pose AND `rise` m above it, >= 0.05 rad from every joint limit."""
+        client = self.service(GetPositionIK, '/compute_ik')
+        measured = self.measured_state()
+        quat = self.wrist_orientation(heading)
+        for dz in (0.0, rise):
+            xyz = (wrist_xyz[0], wrist_xyz[1], wrist_xyz[2] + dz)
+            code, values = self.compute_ik(client, xyz, quat, measured)
+            if code != 1 or values is None:
+                return False
+            try:
+                self.require_joint_margin('reach check', values)
+            except RuntimeError:
+                return False
+        return True
+
+    def predicted_wrist(self, part_xyz, heading):
+        """Wrist pose that holds a part at part_xyz with the calibrated grip."""
+        off_x, off_y = self.wrist_offset_xy(self.wrist_backoff, heading)
+        return (part_xyz[0] + off_x, part_xyz[1] + off_y, part_xyz[2] + self.height)
+
+    def reach_refusal(self, what, xy, headings, tray=None):
+        """Explain why a pick/place cannot be done exactly and what would work."""
+        lines = [f'REACH: the {self.arm} arm cannot {what} at ({xy[0]:+.3f}, {xy[1]:+.3f}) '
+                 f'with hand heading {" or ".join(f"{h:+.0f}" for h in headings)} deg '
+                 '(exact angle; MoveIt IK with joint margin). No motion requested.']
+        for arm, reach in self.reach_maps.items():
+            if arm != self.arm and karis_reach.best_exact(reach, xy[0], xy[1], headings):
+                lines.append(f'  -> the {arm} arm can (cuRobo map): restart the planner '
+                             f'with --arm {arm}.')
+        if tray is not None:
+            ref, tray_xy = tray
+            moves = karis_reach.tray_moves(self.reach_maps[self.arm], xy, ref, tray_xy)
+            if moves:
+                dx, dy, turn, _ = moves[0]
+                lines.append('  -> or move the tray (cuRobo map, conservative): '
+                             + karis_reach.describe_move(dx, dy, turn))
+        reach = self.reach_maps[self.arm]
+        lines.append(f'  cuRobo map: {self.arm} arm reaches hand headings '
+                     f'{reach.headings(*xy)} deg here (conservative near the body).')
+        return '\n'.join(lines)
+
+    def place_reference(self, hole, hole_id):
+        """(ref_yaw, tray_xy) for a hole, as plan_place aligns it."""
+        label, ref, align_id = self.resolve_place_alignment(hole, hole_id)
+        if ref is None:
+            return None, None
+        tray_xy = (hole.pose.position.x, hole.pose.position.y)
+        if align_id is not None:
+            try:
+                tray, _ = self.find_object(align_id)
+                tray_xy = (tray.pose.position.x, tray.pose.position.y)
+            except RuntimeError:
+                pass
+        return ref, tray_xy
+
+    def empty_ratblock_holes(self):
+        msg = self.new_objects()
+        out = []
+        for o in msg.objects:
+            if not self.hole_matches_object_class(o, 'ratblock_chamfer'):
+                continue
+            if str(getattr(o, 'mode', '')).lower() not in ('empty', ''):
+                continue
+            age = float(getattr(o, 'age_s', math.nan))
+            if math.isfinite(age) and 0.0 <= age <= 2.0:
+                out.append(o)
+        return out
+
+    def check_pick_placeable(self, object_id):
+        """Refuse a ratblock pick when no empty slot can be placed exactly with
+        this arm (never hold a part that cannot be placed). MoveIt IK decides."""
+        if not self.reach_active() or getattr(self, 'allow_unplaceable_pick', False):
+            return
+        holes = self.empty_ratblock_holes()
+        if not holes:
+            print('REACH: no empty ratblock slot detected; placement not checked.')
+            return
+        reasons = []
+        for hole in holes:
+            ref, tray_xy = self.place_reference(hole, hole.object_id)
+            if ref is None:
+                return  # no orientation to check against
+            hp = hole.pose.position
+            part = (hp.x + PLACE_OFFSET_XY[0], hp.y + PLACE_OFFSET_XY[1],
+                    hp.z + self.release_clearance)
+            wanted = karis_reach.place_headings(ref)
+            print(f'REACH: checking {hole.object_id} (slot heading {ref:+.1f} deg) '
+                  f'with MoveIt IK ...')
+            for h in self.order_by_map(part[:2], wanted):
+                if self.reach_ik_ok(self.predicted_wrist(part, h), h,
+                                    self.place_checkpoint_height):
+                    print(f'REACH: {hole.object_id} can be placed exactly with the '
+                          f'{self.arm} arm (hand heading {h:+.1f} deg).')
+                    return
+            reasons.append(self.reach_refusal(f'place in {hole.object_id}', part[:2],
+                                              wanted, (ref, tray_xy)))
+        raise RuntimeError('PICK REFUSED: the part could be picked but not placed '
+                           'exactly.\n' + '\n'.join(reasons) +
+                           '\n(--allow-unplaceable-pick overrides this check.)')
+
+    def advise_reach(self):
+        """Read-only: which arm can pick each ratblock and place it in each empty
+        slot at the exact angle; tray moves when no arm can."""
+        if not getattr(self, 'reach_maps', None):
+            raise RuntimeError('No reach maps loaded.')
+        msg = self.new_objects()
+        parts = [o for o in msg.objects if self.is_ratblock(o)]
+        holes = self.empty_ratblock_holes()
+        print(f'ADVISE (cuRobo reach maps, exact angles, max place error '
+              f'{self.place_max_yaw_error:.0f} deg; nothing moves):')
+        for part in parts:
+            rpy = object_rpy_deg(part)
+            p = part.pose.position
+            if rpy is None:
+                print(f'  {part.object_id}: no orientation')
+                continue
+            for arm, reach in self.reach_maps.items():
+                hit = karis_reach.best_exact(reach, p.x, p.y, karis_reach.grasp_headings(rpy[2]))
+                print(f'  pick  {part.object_id:24s} {arm:5s}: '
+                      + (f'OK hand {hit[0]:+.0f} deg' if hit else
+                         f'NO (reachable headings {reach.headings(p.x, p.y)})'))
+        for hole in holes:
+            ref, tray_xy = self.place_reference(hole, hole.object_id)
+            if ref is None:
+                print(f'  {hole.object_id}: no slot orientation')
+                continue
+            xy = (hole.pose.position.x + PLACE_OFFSET_XY[0],
+                  hole.pose.position.y + PLACE_OFFSET_XY[1])
+            wanted = karis_reach.place_headings(ref)
+            any_ok = False
+            for arm, reach in self.reach_maps.items():
+                hit = karis_reach.best_exact(reach, xy[0], xy[1], wanted, self.place_max_yaw_error)
+                any_ok |= hit is not None
+                print(f'  place {hole.object_id:24s} {arm:5s}: '
+                      + (f'OK hand {hit[0]:+.0f} deg' if hit else
+                         f'NO (needs {wanted[0]:+.0f}/{wanted[1]:+.0f}, reachable '
+                         f'{reach.headings(*xy)})'))
+            for arm, reach in self.reach_maps.items():
+                moves = karis_reach.tray_moves(reach, xy, ref, tray_xy)
+                if moves and not karis_reach.best_exact(reach, xy[0], xy[1], wanted,
+                                                        self.place_max_yaw_error):
+                    dx, dy, turn, _ = moves[0]
+                    print(f'    tray move for the {arm} arm: '
+                          + karis_reach.describe_move(dx, dy, turn))
+            if not any_ok:
+                print(f'  -> {hole.object_id}: NO arm can place it exactly where the tray is now.')
+
     def grasp_yaw_offset_deg(self, obj):
         """Return the pelvis-Z hand yaw (deg) used for the grasp, plus object RPY.
 
@@ -857,6 +1101,20 @@ class ObjectPlanner:
             return self.fixed_hand_yaw_deg, rpy
         if not self.follow_object_yaw or rpy is None:
             return 0.0, rpy
+        if self.reach_active() and self.is_ratblock(obj):
+            # KARIS_REACH_V1: grip exactly across the width (part yaw +/- 90),
+            # choosing the side this arm can reach (cuRobo map). No clamp: a
+            # clamped hand grips the part off-axis and it is placed crooked.
+            p = obj.pose.position
+            wanted = karis_reach.grasp_headings(rpy[2])
+            for h in self.order_by_map((p.x, p.y), wanted):
+                if self.reach_ik_ok(self.predicted_wrist((p.x, p.y, p.z), h), h,
+                                    self.approach_checkpoint_height):
+                    print(f'REACH: grip across the width, hand heading {h:+.1f} deg '
+                          f'(part yaw {rpy[2]:+.1f}; options {wanted[0]:+.1f}/'
+                          f'{wanted[1]:+.1f}; MoveIt IK ok incl. checkpoint).')
+                    return h, rpy
+            raise RuntimeError(self.reach_refusal('pick', (p.x, p.y), wanted))
         offset = fold_yaw_deg(rpy[2] - self.yaw_reference_deg, self.yaw_period_deg)
         limited = max(-self.max_hand_yaw_deg, min(self.max_hand_yaw_deg, offset))
         if abs(limited - offset) > 1e-6:
@@ -909,6 +1167,33 @@ class ObjectPlanner:
             yield backoff, height, yaw
 
     def compute_ik(self, client, xyz, quat, measured):
+        """Collision-checked IK with KARIS_IK_MARGIN_V1 seed search."""
+        if IK_MARGIN_SEEDS <= 0:
+            return self._compute_ik_once(client, xyz, quat, measured, self.ik_timeout)
+        if getattr(self, 'ik_limits', None) is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        positions = dict(zip(measured.name, measured.position))
+        current = {j: float(positions[j]) for j in self.joints}
+
+        def solve(seed):
+            state = JointState()
+            state.header = measured.header
+            state.name = list(measured.name)
+            state.position = [float(seed.get(n, p)) for n, p in zip(measured.name, measured.position)]
+            first = all(abs(seed[j] - current[j]) < 1e-12 for j in self.joints)
+            timeout = self.ik_timeout if first else min(self.ik_timeout, 0.3)
+            return self._compute_ik_once(client, xyz, quat, state, timeout)
+
+        code, values, info = ik_margin.search(solve, current, self.ik_limits,
+                                              extra_seeds=IK_MARGIN_SEEDS)
+        if code == 1:
+            flag = '' if info['ok'] else '  WARNING: below 0.05 rad from a joint limit'
+            print(f'  IK margin: {info["margin_rad"]:.3f} rad ({info["tightest_joint"]}), '
+                  f'travel {info["travel_rad"]:.2f} rad, {info["candidates"]} solution(s) from '
+                  f'{info["seeds_tried"]} seed(s){flag}', flush=True)
+        return code, values
+
+    def _compute_ik_once(self, client, xyz, quat, measured, timeout):
         request = GetPositionIK.Request()
         ik = request.ik_request
         ik.group_name = f'{self.arm}_arm'
@@ -916,7 +1201,7 @@ class ObjectPlanner:
         ik.robot_state.joint_state = measured
         ik.robot_state.is_diff = True
         ik.avoid_collisions = True
-        ik.timeout = Duration(seconds=self.ik_timeout).to_msg()
+        ik.timeout = Duration(seconds=timeout).to_msg()
         ik.pose_stamped = PoseStamped()
         ik.pose_stamped.header.frame_id = 'pelvis'
         ik.pose_stamped.pose.position.x, ik.pose_stamped.pose.position.y, ik.pose_stamped.pose.position.z = xyz
@@ -1035,8 +1320,8 @@ class ObjectPlanner:
             part = JointConstraint()
             part.joint_name = joint
             part.position = float(target_joint_goal[joint])
-            part.tolerance_above = 0.01
-            part.tolerance_below = 0.01
+            part.tolerance_above = GOAL_JOINT_TOLERANCE_RAD
+            part.tolerance_below = GOAL_JOINT_TOLERANCE_RAD
             part.weight = 1.0
             constraint.joint_constraints.append(part)
         goal.request.goal_constraints = [constraint]
@@ -1440,6 +1725,7 @@ class ObjectPlanner:
         self.placement = None
         self.load_srdf_states()
         self.service(GetCartesianPath, '/compute_cartesian_path', timeout=5.0)
+        self.check_pick_placeable(object_id)
         self.make_plan(object_id)
         cls = self.normalized_class(self.plan.object_reference.class_name)
         if cls != 'ratblockchamfer':
@@ -1473,6 +1759,7 @@ class ObjectPlanner:
         picked_xyz = None
         lift_hint = None
         picked_obj_yaw = None
+        picked_part_yaw_raw = None
         for trial in range(1, self.max_step_attempts + 1):
             print(f'PICK: reviewed approach attempt {trial}/{self.max_step_attempts}')
             try:
@@ -1485,6 +1772,7 @@ class ObjectPlanner:
                 _rpy = object_rpy_deg(self.plan.object_reference)
                 picked_obj_yaw = (None if _rpy is None else fold_yaw_deg(
                     _rpy[2] - self.yaw_reference_deg, self.yaw_period_deg))
+                picked_part_yaw_raw = None if _rpy is None else _rpy[2]
                 if self.execute(approval_command=('execute_pp' if auto_continue else
                                                   'execute_pick')):
                     break
@@ -1506,7 +1794,8 @@ class ObjectPlanner:
         self.carry = CarriedObject(object_id, expected_class, picked_xyz,
                                    (0.0, 0.0, 0.0),
                                    self.wrist_orientation(0.0), 'grasp_unknown',
-                                   pickup_object_yaw_deg=picked_obj_yaw)
+                                   pickup_object_yaw_deg=picked_obj_yaw,
+                                   pickup_part_yaw_raw_deg=picked_part_yaw_raw)
         if not self.run_named_step(f'{self.arm}_hand', 'grip_ratblock'):
             print('Grip outcome uncertain. Do not send another pick; inspect '
                   'the hand and recover the object manually.')
@@ -1726,8 +2015,7 @@ class ObjectPlanner:
             self.release_clearance, self.lift_height)
 
         # Fine-tune the object's placement position (pelvis frame)
-        place_offset_x = 0.009
-        place_offset_y = 0.009
+        place_offset_x, place_offset_y = PLACE_OFFSET_XY
         object_target = (object_target[0] + place_offset_x,
                          object_target[1] + place_offset_y,
                          object_target[2])
@@ -1764,13 +2052,46 @@ class ObjectPlanner:
                   '(no slots object / hole orientation); using wrist yaw 0 deg. '
                   'Give one with: place HOLE_ID align OBJECT_ID')
 
+        # KARIS_REACH_V1: exact slot angle from the reach map. The part is gripped
+        # across its width (hand = part axis +/- 90), so it is aligned when the
+        # hand heading is the slot reference (as the yaw above) minus the grip
+        # error, or that + 180 (the part is 180-deg symmetric). Refuse instead of
+        # placing crooked (2026-12-07: 10 deg off, part stuck 5 mm high).
+        reach_place = (self.reach_active() and align_ref_yaw is not None
+                       and self.carry.pickup_part_yaw_raw_deg is not None)
+        if reach_place:
+            grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
+                        + 90.0) % 180.0 - 90.0
+            wanted_set = karis_reach.place_headings(align_ref_yaw - grip_err)
+            ordered = self.order_by_map(object_target[:2], wanted_set)
+            place_yaw = ordered[0]
+            print(f'REACH: slot needs hand heading {wanted_set[0]:+.1f} or '
+                  f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}); trying '
+                  f'{ordered[0]:+.1f} first, at most {self.place_max_yaw_error:.0f} deg off.')
+
         # Yaw candidates: the aligned yaw first, then small deviations, used only
-        # if MoveIt finds no IK for the aligned pose.
+        # if MoveIt finds no IK for the aligned pose. With the reach map only
+        # deviations within --place-max-yaw-error are allowed.
         deltas = [0.0]
-        step = 5.0
-        while self.place_yaw_search_deg >= step - 1e-9:
-            deltas += [step, -step]
-            step += 5.0
+        if reach_place:
+            small = [0.0]
+            if self.place_max_yaw_error > 0.0:
+                small += [self.place_max_yaw_error, -self.place_max_yaw_error]
+            deltas = [karis_reach.norm_deg(h - place_yaw) + d for h in ordered for d in small]
+        else:
+            step = 5.0
+            while self.place_yaw_search_deg >= step - 1e-9:
+                deltas += [step, -step]
+                step += 5.0
+        # KARIS_PLACE_SYMMETRY_V1: the ratblock is a rectangular block, so it
+        # sits the same in its slot only after a 180 deg turn (NOT 90: a 90 deg
+        # turn would not fit; --yaw-period stays the pick-side setting). Turning
+        # the hand 180 deg moves the wrist from BEHIND the slot to IN FRONT of
+        # it, which keeps a close tray away from the chest. Tried only after the
+        # normal candidates.
+        if self.place_symmetry_search and not reach_place:
+            base = list(deltas)
+            deltas += [180.0 + d for d in base]
         chosen = None
         last_exc = None
         for delta in deltas:
@@ -1791,6 +2112,9 @@ class ObjectPlanner:
                 print(f'PLACE: selected live hole {hole_id} at {hole_xyz} pelvis')
                 print(f'PLACE: estimated OBJECT CENTER at {object_target} '
                       f'({self.release_clearance*100:.0f} cm above hole center).')
+            if abs(delta) > max(self.place_yaw_search_deg, 90.0):
+                print(f'PLACE: symmetry candidate: hand rotated {delta:+.0f} deg '
+                      '(rectangular part fits after 180 deg), wrist in front of the slot.')
             print(f'PLACE: trying wrist yaw {yaw_try:+.1f} deg '
                   f'(pickup yaw {pickup_yaw_deg:+.1f}, offset rotated by '
                   f'{yaw_try - pickup_yaw_deg:+.1f} deg) -> wrist target '
@@ -1804,8 +2128,10 @@ class ObjectPlanner:
                 else:
                     transfer, start_state = self.plan_joint_space_wrist_target(
                         'place/above_hole', above, place_quat)
-                    descent = self.plan_cartesian_descent_from_transfer(
-                        'place/lower', transfer, target_wrist, place_quat)
+                    predicted = dict(zip(transfer.joint_trajectory.joint_names,
+                                         transfer.joint_trajectory.points[-1].positions))
+                    descent, lower_mode = self.plan_place_lowering(
+                        'place/lower', predicted, target_wrist, place_quat)
                     self.check_segment_continuity(transfer, descent)
                     travel_target = above
             except RuntimeError as exc:
@@ -1816,8 +2142,20 @@ class ObjectPlanner:
                 print(f'  -> {exc}')
                 continue
             chosen = (yaw_try, transfer, start_state, descent, travel_target,
-                      target_wrist, place_quat)
+                      target_wrist, place_quat,
+                      'cartesian' if descent is None else lower_mode)
             break
+        if chosen is None and reach_place:
+            tray_xy = (hole_xyz[0], hole_xyz[1])
+            if align_obj_id is not None:
+                try:
+                    tray, _ = self.find_object(align_obj_id)
+                    tray_xy = (tray.pose.position.x, tray.pose.position.y)
+                except RuntimeError:
+                    pass
+            raise RuntimeError(f'{last_exc}\n' + self.reach_refusal(
+                f'place in {hole_id}', object_target[:2], wanted_set,
+                (align_ref_yaw, tray_xy)))
         if chosen is None:
             raise RuntimeError(
                 f'No reachable release pose for yaw {place_yaw:+.1f} deg '
@@ -1826,7 +2164,7 @@ class ObjectPlanner:
                 'MoveIt scene. No motion requested. Try a different hole, move the '
                 'tray closer, or --place-yaw-search 20.')
         (final_yaw, transfer, start_state, descent, travel_target,
-         target_wrist, place_quat) = chosen
+         target_wrist, place_quat, lower_mode) = chosen
         if abs(final_yaw - place_yaw) > 1e-6:
             print(f'PLACE: aligned yaw {place_yaw:+.1f} deg was unreachable; using '
                   f'{final_yaw:+.1f} deg ({final_yaw - place_yaw:+.1f} deg off alignment).')
@@ -1840,7 +2178,8 @@ class ObjectPlanner:
             hole_id, hole_xyz, object_target, target_wrist, travel_target,
             transfer, descent, time.monotonic(), current_wrist, place_quat,
             align_id=align_obj_id,
-            align_yaw_deg=(None if align_ref_yaw is None else align_ref_yaw))
+            align_yaw_deg=(None if align_ref_yaw is None else align_ref_yaw),
+            lower_mode=lower_mode)
         self.publish_placement_markers()
         display = DisplayTrajectory()
         display.trajectory_start = start_state
@@ -1932,9 +2271,10 @@ class ObjectPlanner:
                                   for j in self.joints)
                 print(f'place/lower: fresh post-transfer arm state, '
                       f'preview start delta={start_delta:.4f} rad.')
-                fresh_descent = self.plan_cartesian_descent_from_joint_positions(
+                fresh_descent, _ = self.plan_place_lowering(
                     'place/lower/live', arm_positions, place.target_wrist_xyz,
-                    place.wrist_quaternion)
+                    place.wrist_quaternion, mode=place.lower_mode,
+                    reviewed=place.descent_trajectory)
                 self.check_refreshed_descent_preview(place.descent_trajectory,
                                                      fresh_descent)
                 self.validate_trajectory_start(fresh_descent, label='place/lower/live')
@@ -2014,8 +2354,8 @@ class ObjectPlanner:
             c = JointConstraint()
             c.joint_name = joint
             c.position = float(joint_target[joint])
-            c.tolerance_above = 0.01
-            c.tolerance_below = 0.01
+            c.tolerance_above = GOAL_JOINT_TOLERANCE_RAD
+            c.tolerance_below = GOAL_JOINT_TOLERANCE_RAD
             c.weight = 1.0
             constraints.joint_constraints.append(c)
         goal.request.goal_constraints = [constraints]
@@ -2085,7 +2425,6 @@ class ObjectPlanner:
         request.start_state.joint_state.name = list(self.joints)
         request.start_state.joint_state.position = [float(joints[j]) for j in self.joints]
         request.max_step = 0.005  # 5-mm vertical interpolation.
-        request.jump_threshold = 1.5
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
@@ -2094,14 +2433,35 @@ class ObjectPlanner:
         (waypoint.orientation.x, waypoint.orientation.y,
          waypoint.orientation.z, waypoint.orientation.w) = locked_quat
         request.waypoints = [waypoint]
-        response = future_result(self.node, client.call_async(request), 35.0,
-                                 f'{label}: vertical Cartesian plan')
-        trajectory = response.solution
-        jt = trajectory.joint_trajectory
-        fraction = float(response.fraction)
-        if (int(response.error_code.val) != 1 or not math.isfinite(fraction)
-                or fraction < 0.999 or len(jt.points) < 2
-                or not set(self.joints).issubset(set(jt.joint_names))):
+        # KARIS_DESCENT_JUMP_GUARD_V1: MoveIt's RELATIVE jump check (1.5 x mean
+        # step) falsely cut straight descents/lifts after the first 5 mm step
+        # (fraction 0.05-0.95) for poses that are fully solvable. Same pattern
+        # as the post-grip lift: if it is incomplete, retry with the relative
+        # check off and an ABSOLUTE per-step joint limit instead (0.20 rad per
+        # 5 mm; normal steps are ~0.01-0.05 rad), which still rejects IK flips.
+        for jump, guard in ((1.5, None), (0.0, 0.20)):
+            request.jump_threshold = jump
+            response = future_result(self.node, client.call_async(request), 35.0,
+                                     f'{label}: vertical Cartesian plan')
+            trajectory = response.solution
+            jt = trajectory.joint_trajectory
+            fraction = float(response.fraction)
+            complete = (int(response.error_code.val) == 1 and math.isfinite(fraction)
+                        and fraction >= 0.999 and len(jt.points) >= 2
+                        and set(self.joints).issubset(set(jt.joint_names)))
+            if complete and guard is not None:
+                idx = [jt.joint_names.index(j) for j in self.joints]
+                worst = max(abs(b.positions[i] - a.positions[i])
+                            for a, b in zip(jt.points, jt.points[1:]) for i in idx)
+                if worst > guard:
+                    raise RuntimeError(f'{label}: joint jump {worst:.3f} rad between '
+                                       f'waypoints (limit {guard:.2f}); likely IK branch '
+                                       'flip. No physical lowering or hand release requested.')
+                print(f'{label}: relative jump check cut the path; absolute check passed '
+                      f'(largest joint step {worst:.3f} rad <= {guard:.2f}).')
+            if complete:
+                break
+        if not complete:
             raise RuntimeError(f'{label}: incomplete/failed vertical descent '
                                f'(code={response.error_code.val}, '
                                f'fraction={fraction:.3f}, points={len(jt.points)}). '
@@ -2111,6 +2471,209 @@ class ObjectPlanner:
               f'velocity<={request.max_velocity_scaling_factor:.0%}, '
               f'acceleration<={request.max_acceleration_scaling_factor:.0%}).')
         return trajectory
+
+    # KARIS_PLACE_JOINT_LOWER_V1: with a close tray the wrist sits near a
+    # configuration where wrist_roll and wrist_yaw cancel each other. A straight
+    # Cartesian 5 cm lowering then spins them by ~1 rad in opposite directions,
+    # and a 0.01 rad different start (wrist correction) gives an endpoint up to
+    # 0.85 rad away, so the live re-plan never matched the reviewed preview
+    # (2026-12-07: stopped 5 cm above the slot, endpoint 0.23 rad off). In that
+    # case lower by joint interpolation to a collision-checked IK solution
+    # seeded from the start joints, and accept it only if FK of the whole path
+    # stays on the vertical line with the locked orientation.
+    PLACE_CARTESIAN_SWING_RAD = 0.35   # above this, try joint lowering
+    PLACE_JOINT_LOWER_MAX_TRAVEL = 0.80
+    PLACE_JOINT_LOWER_LATERAL_M = 0.003
+    PLACE_JOINT_LOWER_ROT_DEG = 2.0
+    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.20
+
+    def plan_place_lowering(self, label, joints, target_xyz, locked_quat, mode=None,
+                            reviewed=None):
+        """Return (trajectory, mode). mode None = choose (preview); otherwise
+        the reviewed method is used again (live) and never switched. For joint
+        lowering the live plan goes to the REVIEWED end joints (IK from a
+        slightly different seed lands elsewhere on the redundant arm)."""
+        if mode == 'joint':
+            goal = None
+            if reviewed is not None:
+                rjt = reviewed.joint_trajectory
+                goal = dict(zip(rjt.joint_names, rjt.points[-1].positions))
+            return self.plan_joint_lowering(label, joints, target_xyz, locked_quat,
+                                            goal=goal), 'joint'
+        cartesian = cart_exc = None
+        try:
+            cartesian = self.plan_cartesian_descent_from_joint_positions(
+                label, joints, target_xyz, locked_quat)
+        except RuntimeError as exc:
+            cart_exc = exc
+        if mode == 'cartesian':
+            if cartesian is None:
+                raise cart_exc
+            cjt = cartesian.joint_trajectory
+            self.require_joint_margin(label, dict(zip(cjt.joint_names,
+                                                      cjt.points[-1].positions)))
+            return cartesian, 'cartesian'
+        swing = None
+        cart_margin_ok = False
+        if cartesian is not None:
+            jt = cartesian.joint_trajectory
+            idx = [list(jt.joint_names).index(j) for j in self.joints]
+            swing = max(abs(jt.points[-1].positions[i] - jt.points[0].positions[i])
+                        for i in idx)
+            try:
+                self.require_joint_margin(label, dict(zip(jt.joint_names,
+                                                          jt.points[-1].positions)))
+                cart_margin_ok = True
+            except RuntimeError as exc:
+                cart_exc = exc
+                print(f'{label}: Cartesian lowering rejected ({exc}); trying joint-space '
+                      'lowering.')
+            if cart_margin_ok and swing <= self.PLACE_CARTESIAN_SWING_RAD:
+                return cartesian, 'cartesian'
+            if cart_margin_ok:
+                print(f'{label}: straight Cartesian lowering swings a joint by {swing:.2f} '
+                      f'rad (> {self.PLACE_CARTESIAN_SWING_RAD:.2f}; wrist near roll/yaw '
+                      'alignment); trying joint-space lowering.')
+        path_seeds = []
+        if cartesian is not None:
+            # The Cartesian end is a valid release solution; points part-way
+            # towards it seed KDL inside the same family with less travel.
+            end = dict(zip(jt.joint_names, jt.points[-1].positions))
+            for t in (0.3, 0.5, 0.7):
+                path_seeds.append({j: float(joints[j]) + t * (end[j] - float(joints[j]))
+                                   for j in self.joints})
+        try:
+            return self.plan_joint_lowering(label, joints, target_xyz, locked_quat,
+                                            extra_seeds=path_seeds), 'joint'
+        except RuntimeError as exc:
+            if cartesian is None or not cart_margin_ok:
+                raise RuntimeError(f'{cart_exc}; joint-space lowering also failed: {exc}')
+            print(f'{label}: joint-space lowering rejected ({exc}); keeping the '
+                  'Cartesian lowering.')
+            return cartesian, 'cartesian'
+
+    def plan_joint_lowering(self, label, joints, target_xyz, locked_quat, goal=None,
+                            extra_seeds=()):
+        start = {j: float(joints[j]) for j in self.joints}
+        if goal is not None:
+            goals = [{j: float(goal[j]) for j in self.joints}]
+        else:
+            client = self.service(GetPositionIK, '/compute_ik', timeout=5.0)
+            goals = []
+            seeds = []
+            for k in range(14):
+                seed = dict(start)
+                if k:
+                    for n, j in enumerate(self.joints):
+                        seed[j] += 0.04 * math.sin(1.7 * k + 2.3 * n)
+                seeds.append(seed)
+            seeds += [dict(x) for x in extra_seeds]
+            for seed in seeds:
+                state = JointState()
+                state.name = list(self.joints)
+                state.position = [seed[j] for j in self.joints]
+                code, values = self._compute_ik_once(client, target_xyz, locked_quat, state,
+                                                     min(self.ik_timeout, 0.5))
+                if code == 1:
+                    goals.append({j: float(values[j]) for j in self.joints})
+            if not goals:
+                raise RuntimeError(f'{label}: no collision-checked IK at the release pose')
+            goals.sort(key=lambda g: max(abs(g[j] - start[j]) for j in self.joints))
+        last_exc = None
+        for goal_joints in goals[:5]:
+            travel = max(abs(goal_joints[j] - start[j]) for j in self.joints)
+            if travel > self.PLACE_JOINT_LOWER_MAX_TRAVEL:
+                last_exc = RuntimeError(f'{label}: joint lowering needs {travel:.2f} rad '
+                                        f'(limit {self.PLACE_JOINT_LOWER_MAX_TRAVEL:.2f})')
+                break
+            trajectory, duration = self._min_jerk_trajectory(start, goal_joints, travel)
+            try:
+                self.require_joint_margin(label, goal_joints)
+                self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)
+            except RuntimeError as exc:
+                last_exc = exc
+                continue
+            print(f'{label}: joint-space lowering planned '
+                  f'({len(trajectory.joint_trajectory.points)} points, {duration:.1f} s, '
+                  f'max joint change {travel:.2f} rad).')
+            return trajectory
+        raise last_exc
+
+    def _min_jerk_trajectory(self, start, goal, travel):
+        """Minimum-jerk joint interpolation; peak joint speed limited."""
+        duration = max(3.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
+        n = max(20, int(math.ceil(travel / 0.01)))
+        trajectory = RobotTrajectory()
+        jt = trajectory.joint_trajectory
+        jt.joint_names = list(self.joints)
+        for i in range(n + 1):
+            tau = i / n
+            s = 10*tau**3 - 15*tau**4 + 6*tau**5
+            ds = (30*tau**2 - 60*tau**3 + 30*tau**4) / duration
+            dds = (60*tau - 180*tau**2 + 120*tau**3) / duration**2
+            pt = JointTrajectoryPoint()
+            pt.positions = [start[j] + s * (goal[j] - start[j]) for j in self.joints]
+            pt.velocities = [ds * (goal[j] - start[j]) for j in self.joints]
+            pt.accelerations = [dds * (goal[j] - start[j]) for j in self.joints]
+            t_ns = int(round(tau * duration * 1e9))
+            pt.time_from_start.sec = t_ns // 1_000_000_000
+            pt.time_from_start.nanosec = t_ns % 1_000_000_000
+            jt.points.append(pt)
+        return trajectory, duration
+
+    def check_joint_lowering_path(self, label, trajectory, target_xyz, locked_quat):
+        """FK every waypoint: on the line from the start to the release pose
+        (vertical up to the measured start offset), locked orientation, no rise."""
+        jt = trajectory.joint_trajectory
+        client = self.service(GetPositionFK, '/compute_fk', timeout=5.0)
+        start = None
+        worst_lat = worst_rot = 0.0
+        last = None
+        for i, pt in enumerate(jt.points):
+            req = GetPositionFK.Request()
+            req.header.frame_id = 'pelvis'
+            req.fk_link_names = [f'{self.arm}_wrist_yaw_link']
+            req.robot_state.is_diff = True
+            req.robot_state.joint_state.name = list(jt.joint_names)
+            req.robot_state.joint_state.position = list(pt.positions)
+            ans = future_result(self.node, client.call_async(req), 5.0,
+                                f'{label}: FK waypoint {i}')
+            if int(ans.error_code.val) != 1 or not ans.pose_stamped:
+                raise RuntimeError(f'{label}: FK failed; cannot verify joint lowering')
+            pose = ans.pose_stamped[0].pose
+            p = pose.position
+            q = pose.orientation
+            if start is None:
+                start = (p.x, p.y, p.z)
+                if math.hypot(p.x - target_xyz[0], p.y - target_xyz[1]) > 0.010:
+                    raise RuntimeError(f'{label}: start is more than 10 mm sideways from '
+                                       'the release pose')
+                if p.z - target_xyz[2] < 0.01:
+                    raise RuntimeError(f'{label}: start is not above the release pose')
+            start_z = start[2]
+            frac = min(1.0, max(0.0, (start_z - p.z) / (start_z - target_xyz[2])))
+            ex = start[0] + frac * (target_xyz[0] - start[0])
+            ey = start[1] + frac * (target_xyz[1] - start[1])
+            worst_lat = max(worst_lat, math.hypot(p.x - ex, p.y - ey))
+            dot = abs(q.x*locked_quat[0] + q.y*locked_quat[1]
+                      + q.z*locked_quat[2] + q.w*locked_quat[3])
+            worst_rot = max(worst_rot, math.degrees(2.0 * math.acos(min(1.0, dot))))
+            if p.z > start_z + 0.002 or p.z < target_xyz[2] - 0.002:
+                raise RuntimeError(f'{label}: joint lowering leaves the height range '
+                                   f'at waypoint {i} (z={p.z:.4f})')
+            last = (p.x, p.y, p.z)
+        if worst_lat > self.PLACE_JOINT_LOWER_LATERAL_M:
+            raise RuntimeError(f'{label}: joint lowering drifts {worst_lat*1000:.1f} mm '
+                               f'sideways (limit {self.PLACE_JOINT_LOWER_LATERAL_M*1000:.0f} mm)')
+        if worst_rot > self.PLACE_JOINT_LOWER_ROT_DEG:
+            raise RuntimeError(f'{label}: joint lowering tilts the hand {worst_rot:.1f} deg '
+                               f'(limit {self.PLACE_JOINT_LOWER_ROT_DEG:.0f} deg)')
+        end_error = math.dist(last, target_xyz)
+        if end_error > 0.0015:
+            raise RuntimeError(f'{label}: joint lowering ends {end_error*1000:.1f} mm '
+                               'from the release pose')
+        print(f'{label}: joint lowering FK-checked at {len(jt.points)} waypoints: '
+              f'sideways <= {worst_lat*1000:.1f} mm, hand tilt <= {worst_rot:.2f} deg.')
 
     def check_refreshed_descent_preview(self, reviewed, refreshed):
         """Refuse an unreviewed endpoint change in the live-replanned descent.
@@ -2300,6 +2863,20 @@ class ObjectPlanner:
 
     # ---- Checkpoint above the grasp pose ----
 
+    def require_joint_margin(self, label, joints):
+        """KARIS_GOAL_MARGIN_V1: refuse a goal within MIN_MARGIN_RAD (0.05) of
+        a URDF joint limit. The wrist correction aborts at 0.015 rad, so such a
+        goal ends as CONTROL_FAILED (2026-12-07: lift-path checkpoint had
+        right_wrist_pitch 0.010 rad from its limit; approach aborted twice)."""
+        if getattr(self, 'ik_limits', None) is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        margin, joint = ik_margin.min_margin({j: float(joints[j]) for j in self.joints},
+                                             self.ik_limits)
+        if margin < ik_margin.MIN_MARGIN_RAD:
+            raise RuntimeError(f'{label}: end joints only {margin:.3f} rad from the '
+                               f'{joint} limit (need {ik_margin.MIN_MARGIN_RAD:.2f})')
+        return margin
+
     def plan_checkpoint(self, grasp_xyz, grasp_quat, grasp_joints):
         """Choose a wrist checkpoint ABOVE the grasp pose and verify, at planning
         time, that the straight path checkpoint -> grasp (descent) AND grasp ->
@@ -2316,6 +2893,34 @@ class ObjectPlanner:
         seed.name = list(self.joints)
         seed.position = [float(grasp_joints[j]) for j in self.joints]
         height = self.approach_checkpoint_height
+        # KARIS_CHECKPOINT_FROM_LIFT_V1: plan the straight lift from the chosen
+        # grasp joints and use its end as the checkpoint. The descent is then
+        # the same path back, in the same arm configuration. A separate IK for
+        # the checkpoint can land in another elbow configuration, and the
+        # descent then stopped 5-9 mm above the grasp (fraction 0.89-0.95).
+        for h in (height, height * 0.8):
+            if h < 0.05 and h != height:
+                continue
+            cp_xyz = (grasp_xyz[0], grasp_xyz[1], grasp_xyz[2] + h)
+            try:
+                lift = self.plan_cartesian_descent_from_joint_positions(
+                    'grasp->checkpoint (lift path)', grasp_joints, cp_xyz, grasp_quat)
+                end = lift.joint_trajectory
+                cp_joints = dict(zip(end.joint_names, end.points[-1].positions))
+                self.require_joint_margin('grasp->checkpoint (lift path)', cp_joints)
+                descent = self.plan_cartesian_descent_from_joint_positions(
+                    'checkpoint->grasp (descent)', cp_joints, grasp_xyz, grasp_quat)
+            except RuntimeError as exc:
+                print(f'CHECKPOINT {h*100:.0f} cm from lift path: {exc}')
+                continue
+            if h < height:
+                print(f'NOTE: checkpoint lowered to {h*100:.0f} cm (the full '
+                      f'{height*100:.0f} cm was not reachable).')
+            print(f'CHECKPOINT chosen from the lift path: ({cp_xyz[0]:+.4f}, '
+                  f'{cp_xyz[1]:+.4f}, {cp_xyz[2]:+.4f}) pelvis, same orientation as the '
+                  'grasp. Straight descent and lift-back both verified.')
+            return cp_xyz, grasp_quat, cp_joints, descent
+        print('Checkpoint from the lift path not possible; trying separate checkpoint IK...')
         cands = self.lift_orientation_candidates()
         plans = [(height, cands[:self.lift_ik_trials])]
         if height * 0.8 >= 0.05:
@@ -2332,6 +2937,7 @@ class ObjectPlanner:
                 if code != 1 or cp_joints is None:
                     continue
                 try:
+                    self.require_joint_margin('checkpoint IK', cp_joints)
                     descent = self.plan_cartesian_descent_from_joint_positions(
                         'checkpoint->grasp (descent)', cp_joints, grasp_xyz, grasp_quat)
                     self.plan_cartesian_descent_from_joint_positions(
@@ -3001,6 +3607,22 @@ def main():
     parser.add_argument('--place-yaw-search', type=float, default=10.0,
                         help='If the aligned release pose has no IK, also try yaw deviations up to '
                              'this many degrees in 5 deg steps (default 10; 0 = exact only).')
+    parser.add_argument('--reach-check', action=argparse.BooleanOptionalAction, default=True,
+                        help='KARIS_REACH_V1: use the cuRobo reach maps (karis_reach_maps/) to '
+                             'grip the ratblock exactly across its width, place it at the exact '
+                             'slot angle, refuse a pick that cannot be placed, and suggest the '
+                             'other arm or a tray move (default on).')
+    parser.add_argument('--place-max-yaw-error', type=float, default=3.0,
+                        help='Largest slot-angle error (deg) a ratblock placement may have when '
+                             'the reach check is on (default 3; the chamfer did not take 10).')
+    parser.add_argument('--allow-unplaceable-pick', action='store_true',
+                        help='Pick a ratblock even if no empty slot can be placed exactly.')
+    parser.add_argument('--place-symmetry-search', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='If no release pose is reachable, also try the hand turned 180 deg '
+                             '(the rectangular part looks the same in its slot): the wrist then '
+                             'comes from the far side of the slot, so a close tray stays reachable '
+                             '(default on; --no-place-symmetry-search = original).')
     parser.add_argument('--min-lift', type=float, default=None,
                         help='LAST RESORT only: if the full lift is impossible by every '
                              'method, accept a partial lift of at least this many metres. '
@@ -3027,6 +3649,8 @@ def main():
                              '/workspace/karis_goal_logs/<arm>_execution_accuracy.csv; '
                              'one row per successful measured execution with bullseye SVG and 3D HTML')
     args = parser.parse_args()
+    if not math.isfinite(args.place_max_yaw_error) or not 0.0 <= args.place_max_yaw_error <= 10.0:
+        parser.error('--place-max-yaw-error must be in [0,10] degrees')
     # Read each default from the selected arm, while allowing independent CLI
     # overrides for X, Y, Z. Never silently replace operator offsets during IK
     # search unless --max-ik-trials is explicitly raised above 1.
@@ -3164,15 +3788,22 @@ def main():
                                args.approach_checkpoint_height,
                                args.align_place_yaw, args.max_place_yaw,
                                args.place_align_object, args.place_yaw_search,
+                               args.place_symmetry_search,
                                args.place_checkpoint_height,
                                args.place_velocity_scaling, args.place_acceleration_scaling,
                                args.arrival_tolerance, args.release_tolerance,
                                args.side_offset_per_deg, args.backoff_per_deg)
+        client.reach_check = bool(args.reach_check)
+        client.place_max_yaw_error = float(args.place_max_yaw_error)
+        client.allow_unplaceable_pick = bool(args.allow_unplaceable_pick)
+        client.reach_maps = {}
+        if client.reach_check:
+            client.load_reach_maps()
         print('\nKARIS → MoveIt interactive REVIEW & EXECUTE')
         print('Commands: list | pick OBJECT_ID | execute_pp | execute_pick | retry_lift | '
               'recover_place | adopt_held | release | '
               'place HOLE_ID | execute_place | OBJECT_ID | plan OBJECT_ID | '
-              'plan-class CLASS_NAME | execute | discard | quit')
+              'plan-class CLASS_NAME | execute | discard | advise | quit')
         print('Automatic ratblock_chamfer: pick OBJECT_ID -> review pickup -> '
               'execute_pp (automatically match unique hole, pick, lift, place, release)')
         print('Manual kitting: OBJECT_ID (or pick OBJECT_ID) -> review -> execute_pick -> '
@@ -3197,6 +3828,8 @@ def main():
             try:
                 if command in ('list', 'ls'):
                     client.list_objects()
+                elif command == 'advise':
+                    client.advise_reach()
                 elif command.startswith('pick '):
                     name = command[len('pick '):].strip()
                     if name:

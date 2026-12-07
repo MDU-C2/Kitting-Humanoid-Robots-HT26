@@ -122,5 +122,80 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('ik.avoid_collisions = True', once[:800])
 
 
+    def test_kitting_planner_uses_margin_and_lift_checkpoint(self):
+        planner = (SCRIPTS / 'test4.py').read_text(encoding='utf-8')
+        ast.parse(planner)
+        # Module-level helpers need os before they run (startup crashed once).
+        self.assertLess(planner.index('\nimport os\n'), planner.index('IK_MARGIN_SEEDS = _ik_margin_seeds()'))
+        self.assertIn("os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')", planner)
+        self.assertIn('ik_margin.search(solve, current, self.ik_limits', planner)
+        once = planner[planner.index('    def _compute_ik_once('):]
+        self.assertIn('ik.avoid_collisions = True', once[:800])
+        checkpoint = planner[planner.index('    def plan_checkpoint('):]
+        checkpoint = checkpoint[:checkpoint.index('\n    def ', 10)]
+        lift = checkpoint.index("'grasp->checkpoint (lift path)', grasp_joints")
+        self.assertLess(lift, checkpoint.index('cands = self.lift_orientation_candidates()'))
+        self.assertIn('cp_joints = dict(zip(end.joint_names, end.points[-1].positions))', checkpoint)
+        descent = planner[planner.index('    def plan_cartesian_descent_from_joint_positions('):]
+        descent = descent[:descent.index('    def check_refreshed_descent_preview(')]
+        # Relative check first; fallback only with an absolute per-step limit.
+        self.assertIn('for jump, guard in ((1.5, None), (0.0, 0.20)):', descent)
+        self.assertIn('if worst > guard:', descent)
+        self.assertIn('request.avoid_collisions = True', descent)
+        # Benchmark r1: object and place goals 0.001 rad, named poses keep 0.01.
+        self.assertIn("os.environ.get('KARIS_GOAL_JOINT_TOLERANCE', '0.001')", planner)
+        self.assertEqual(planner.count('tolerance_above = GOAL_JOINT_TOLERANCE_RAD'), 2)
+        named = planner[planner.index("c.name = f'karis_kit_{group}_{pose_name}'"):]
+        self.assertIn('j.tolerance_above = 0.01', named[:1500])
+        # Close tray: the rectangular part fits again after 180 deg (never 90),
+        # tried only AFTER the normal yaw candidates.
+        place = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
+        place = place[:place.index('chosen = None')]
+        self.assertIn('base = list(deltas)', place)
+        self.assertIn('deltas += [180.0 + d for d in base]', place)
+        self.assertNotIn('yaw_period_deg', place)
+        loop = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
+        loop = loop[:loop.index("print(f'PLACE: trying wrist yaw")]
+        self.assertNotIn('{period', loop)  # 'period' no longer exists here
+        # Close tray: joint-space lowering when the straight descent spins the
+        # wrist; the live re-plan goes to the REVIEWED end joints, same method.
+        self.assertIn('KARIS_PLACE_JOINT_LOWER_V1', planner)
+        self.assertIn("lower_mode: str = 'cartesian'", planner)
+        self.assertIn('mode=place.lower_mode,', planner)
+        self.assertIn('reviewed=place.descent_trajectory)', planner)
+        low = planner[planner.index('    def plan_place_lowering('):]
+        low = low[:low.index('    def check_refreshed_descent_preview(')]
+        self.assertIn('if cart_margin_ok and swing <= self.PLACE_CARTESIAN_SWING_RAD:', low)
+        self.assertIn('self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)', low)
+        self.assertIn('raise last_exc', low)
+        self.assertIn("if p.z > start_z + 0.002 or p.z < target_xyz[2] - 0.002:", low)
+        self.assertIn('if worst_lat > self.PLACE_JOINT_LOWER_LATERAL_M:', low)
+        self.assertIn('if worst_rot > self.PLACE_JOINT_LOWER_ROT_DEG:', low)
+        self.assertIn('ik.avoid_collisions = True', once[:800])
+        self.assertIn("parser.add_argument('--place-symmetry-search'", planner)
+        sig = planner[planner.index('    def __init__(self, arm, height'):]
+        call = planner[planner.index('client = ObjectPlanner('):]
+        self.assertLess(sig.index('place_yaw_search_deg=10.0'), sig.index('place_symmetry_search=True'))
+        self.assertLess(sig.index('place_symmetry_search=True'), sig.index('place_checkpoint_height='))
+        self.assertLess(call.index('args.place_yaw_search,'), call.index('args.place_symmetry_search,'))
+        self.assertLess(call.index('args.place_symmetry_search,'), call.index('args.place_checkpoint_height'))
+
+
+    def test_kitting_goals_keep_joint_margin(self):
+        planner = (SCRIPTS / 'test4.py').read_text(encoding='utf-8')
+        helper = planner[planner.index('    def require_joint_margin('):]
+        helper = helper[:helper.index('    def plan_checkpoint(')]
+        self.assertIn('if margin < ik_margin.MIN_MARGIN_RAD:', helper)
+        checkpoint = planner[planner.index('    def plan_checkpoint('):]
+        checkpoint = checkpoint[:checkpoint.index('\n    def ', 10)]
+        # Both checkpoint sources are checked (lift path end and separate IK).
+        self.assertIn("self.require_joint_margin('grasp->checkpoint (lift path)', cp_joints)", checkpoint)
+        self.assertIn("self.require_joint_margin('checkpoint IK', cp_joints)", checkpoint)
+        low = planner[planner.index('    def plan_place_lowering('):]
+        low = low[:low.index('    def check_joint_lowering_path(')]
+        self.assertEqual(low.count('self.require_joint_margin(label'), 3)
+        self.assertIn('if cartesian is None or not cart_margin_ok:', low)
+
+
 if __name__ == '__main__':
     unittest.main()

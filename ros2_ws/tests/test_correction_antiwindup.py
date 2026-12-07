@@ -23,7 +23,7 @@ from xr_arm_trajectory import ARM_JOINT_NAMES  # noqa: E402
 
 WRIST = ['right_wrist_yaw_link']
 COST = parse_joint_cost('shoulder_pitch=4,shoulder_roll=2')
-LIMIT = 0.006
+LIMIT = 0.012
 # Logged goals (2026-12-04): IK goal and settled joints of the right arm.
 CASES = {
     'p5-like right_far': ([-0.880597, 0.005697, -0.174157, 1.211699, -1.567579, 0.111392, -0.370995],
@@ -105,7 +105,7 @@ class AntiWindupTests(unittest.TestCase):
         self.assertIn('lead_limit=self.correction_lead_limit', action)
         self.assertIn('start_measured_q=start_measured', action)
         launcher = (SCRIPTS / 'run_g1_precise.sh').read_text(encoding='utf-8')
-        self.assertIn('G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.006}"', launcher)
+        self.assertIn('G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.012}"', launcher)
 
 
 if __name__ == '__main__':
