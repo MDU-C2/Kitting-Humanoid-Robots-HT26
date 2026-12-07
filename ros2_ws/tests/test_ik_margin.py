@@ -122,5 +122,20 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('ik.avoid_collisions = True', once[:800])
 
 
+    def test_kitting_planner_uses_margin_and_lift_checkpoint(self):
+        planner = (SCRIPTS / 'test4.py').read_text(encoding='utf-8')
+        ast.parse(planner)
+        self.assertIn("os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')", planner)
+        self.assertIn('ik_margin.search(solve, current, self.ik_limits', planner)
+        once = planner[planner.index('    def _compute_ik_once('):]
+        self.assertIn('ik.avoid_collisions = True', once[:800])
+        checkpoint = planner[planner.index('    def plan_checkpoint('):]
+        checkpoint = checkpoint[:checkpoint.index('
+    def ', 10)]
+        lift = checkpoint.index("'grasp->checkpoint (lift path)', grasp_joints")
+        self.assertLess(lift, checkpoint.index('cands = self.lift_orientation_candidates()'))
+        self.assertIn('cp_joints = dict(zip(end.joint_names, end.points[-1].positions))', checkpoint)
+
+
 if __name__ == '__main__':
     unittest.main()

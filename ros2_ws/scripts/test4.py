@@ -89,6 +89,37 @@ from tf2_ros import Buffer, TransformListener
 from rclpy.time import Time
 from visualization_msgs.msg import Marker
 
+import karis_ik_margin as ik_margin
+
+# KARIS_IK_MARGIN_V1: if the first IK solution is <0.10 rad from a joint limit
+# (or IK fails from the current state), try KARIS_IK_MARGIN_SEEDS extra seeds
+# (default 12, 0 = original single call) for the SAME wrist pose and keep a
+# solution with room to move (see karis_ik_margin.py).
+def _ik_margin_seeds():
+    text = os.environ.get('KARIS_IK_MARGIN_SEEDS', '12')
+    value = int(text)
+    if not 0 <= value <= 40:
+        raise SystemExit(f'KARIS_IK_MARGIN_SEEDS must be 0..40, got {text}')
+    return value
+
+
+IK_MARGIN_SEEDS = _ik_margin_seeds()
+IK_URDF_NAME = 'g1_29dof_with_inspire_hand_ftp.urdf'
+
+
+def arm_urdf_path():
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = os.path.join(get_package_share_directory('g1_description'), 'urdf', IK_URDF_NAME)
+        if os.path.isfile(path):
+            return path
+    except Exception:  # noqa: BLE001 - fall back to the source tree
+        pass
+    path = os.path.join('/workspace/src/g1_description/urdf', IK_URDF_NAME)
+    if os.path.isfile(path):
+        return path
+    raise RuntimeError(f'{IK_URDF_NAME} not found (needed for KARIS_IK_MARGIN_SEEDS)')
+
 TOPIC = '/karis/object_poses_base'
 ARM_PARTS = (
     'shoulder_pitch', 'shoulder_roll', 'shoulder_yaw', 'elbow',
@@ -909,6 +940,33 @@ class ObjectPlanner:
             yield backoff, height, yaw
 
     def compute_ik(self, client, xyz, quat, measured):
+        """Collision-checked IK with KARIS_IK_MARGIN_V1 seed search."""
+        if IK_MARGIN_SEEDS <= 0:
+            return self._compute_ik_once(client, xyz, quat, measured, self.ik_timeout)
+        if getattr(self, 'ik_limits', None) is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        positions = dict(zip(measured.name, measured.position))
+        current = {j: float(positions[j]) for j in self.joints}
+
+        def solve(seed):
+            state = JointState()
+            state.header = measured.header
+            state.name = list(measured.name)
+            state.position = [float(seed.get(n, p)) for n, p in zip(measured.name, measured.position)]
+            first = all(abs(seed[j] - current[j]) < 1e-12 for j in self.joints)
+            timeout = self.ik_timeout if first else min(self.ik_timeout, 0.3)
+            return self._compute_ik_once(client, xyz, quat, state, timeout)
+
+        code, values, info = ik_margin.search(solve, current, self.ik_limits,
+                                              extra_seeds=IK_MARGIN_SEEDS)
+        if code == 1:
+            flag = '' if info['ok'] else '  WARNING: below 0.05 rad from a joint limit'
+            print(f'  IK margin: {info["margin_rad"]:.3f} rad ({info["tightest_joint"]}), '
+                  f'travel {info["travel_rad"]:.2f} rad, {info["candidates"]} solution(s) from '
+                  f'{info["seeds_tried"]} seed(s){flag}', flush=True)
+        return code, values
+
+    def _compute_ik_once(self, client, xyz, quat, measured, timeout):
         request = GetPositionIK.Request()
         ik = request.ik_request
         ik.group_name = f'{self.arm}_arm'
@@ -916,7 +974,7 @@ class ObjectPlanner:
         ik.robot_state.joint_state = measured
         ik.robot_state.is_diff = True
         ik.avoid_collisions = True
-        ik.timeout = Duration(seconds=self.ik_timeout).to_msg()
+        ik.timeout = Duration(seconds=timeout).to_msg()
         ik.pose_stamped = PoseStamped()
         ik.pose_stamped.header.frame_id = 'pelvis'
         ik.pose_stamped.pose.position.x, ik.pose_stamped.pose.position.y, ik.pose_stamped.pose.position.z = xyz
@@ -2316,6 +2374,33 @@ class ObjectPlanner:
         seed.name = list(self.joints)
         seed.position = [float(grasp_joints[j]) for j in self.joints]
         height = self.approach_checkpoint_height
+        # KARIS_CHECKPOINT_FROM_LIFT_V1: plan the straight lift from the chosen
+        # grasp joints and use its end as the checkpoint. The descent is then
+        # the same path back, in the same arm configuration. A separate IK for
+        # the checkpoint can land in another elbow configuration, and the
+        # descent then stopped 5-9 mm above the grasp (fraction 0.89-0.95).
+        for h in (height, height * 0.8):
+            if h < 0.05 and h != height:
+                continue
+            cp_xyz = (grasp_xyz[0], grasp_xyz[1], grasp_xyz[2] + h)
+            try:
+                lift = self.plan_cartesian_descent_from_joint_positions(
+                    'grasp->checkpoint (lift path)', grasp_joints, cp_xyz, grasp_quat)
+                end = lift.joint_trajectory
+                cp_joints = dict(zip(end.joint_names, end.points[-1].positions))
+                descent = self.plan_cartesian_descent_from_joint_positions(
+                    'checkpoint->grasp (descent)', cp_joints, grasp_xyz, grasp_quat)
+            except RuntimeError as exc:
+                print(f'CHECKPOINT {h*100:.0f} cm from lift path: {exc}')
+                continue
+            if h < height:
+                print(f'NOTE: checkpoint lowered to {h*100:.0f} cm (the full '
+                      f'{height*100:.0f} cm was not reachable).')
+            print(f'CHECKPOINT chosen from the lift path: ({cp_xyz[0]:+.4f}, '
+                  f'{cp_xyz[1]:+.4f}, {cp_xyz[2]:+.4f}) pelvis, same orientation as the '
+                  'grasp. Straight descent and lift-back both verified.')
+            return cp_xyz, grasp_quat, cp_joints, descent
+        print('Checkpoint from the lift path not possible; trying separate checkpoint IK...')
         cands = self.lift_orientation_candidates()
         plans = [(height, cands[:self.lift_ik_trials])]
         if height * 0.8 >= 0.05:
