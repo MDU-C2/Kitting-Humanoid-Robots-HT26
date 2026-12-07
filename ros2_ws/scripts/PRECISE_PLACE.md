@@ -27,7 +27,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Hold after success | `run_g1_precise.sh` | `target` |
 | MoveIt goal margin | `run_g1_precise.sh` | 30 s (correction runs inside the action) |
 | Correction joint cost | `run_g1_precise.sh` (`G1_CORRECTION_JOINT_COST`) | `shoulder_pitch=4,shoulder_roll=2`: correction prefers elbow and wrist over the gravity-loaded shoulder (empty = original) |
-| Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.006 rad: a joint that has not followed the correction may be commanded at most 6 mrad ahead of where it actually moved (0 = original) |
+| Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.012 rad: a joint that has not followed the correction may be commanded at most 12 mrad ahead of where it actually moved (0 = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
 | Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag or >0.30 rad/s still abort (0 = filter only) |
@@ -88,6 +88,18 @@ joint moves towards its command, still lags it (>1 mrad) and the lag is
 command, a larger lag, more than 10 samples or one sample >0.30 rad/s abort
 as before; the 0.15 rad tracking watchdogs are unchanged. Tolerated samples
 are logged as `WRIST_CORRECTION_SPEED_SPIKE ... catching up lag=...`.
+
+Why 12 mrad and not 6 (p7, 2026-12-07): with catch-up on, p7 had no speed
+aborts but 11/14 goals; the 3 aborts hit the 5-pass limit. In p6 and p7 the
+stuck joints ended almost every slow goal at exactly 5.8-6.0 mrad lead with
+~0 encoder motion: the limit held them just below breakaway, and the wrist
+joints alone cannot remove a position error (right_far: 6.6 -> 6.4 mm in 5
+passes). In p5 (no limit) stuck joints released at 4-12 mrad (wrist) and
+8-20 mrad (shoulder); 20 of 23 releases were at <=12.5 mrad, jumping 2-15
+mrad. Trajectory lag (<=~25 mrad) + 12 mrad lead stays within the 0.04 rad
+catch-up window, so such a release is tolerated and anything larger still
+aborts. The 6 mrad simulation result above assumed breakaway at 2-6 mrad,
+which the robot logs show is too low.
 
 ## Start
 

@@ -43,8 +43,9 @@ export G1_CORRECTION_SPEED_FILTER="${G1_CORRECTION_SPEED_FILTER:-1}"
 export G1_CORRECTION_SPEED_CATCHUP="${G1_CORRECTION_SPEED_CATCHUP:-1}"
 # Prefer elbow/wrist over the gravity-loaded shoulder during correction.
 export G1_CORRECTION_JOINT_COST="${G1_CORRECTION_JOINT_COST:-shoulder_pitch=4,shoulder_roll=2}"
-# Anti-windup: a stuck joint may lag its correction command by at most 6 mrad.
-export G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.006}"
+# Anti-windup: a stuck joint may lag its correction command by at most 12 mrad
+# (p5 logs: stuck joints release at 4-12 mrad wrist, 8-20 mrad shoulder).
+export G1_CORRECTION_LEAD_LIMIT="${G1_CORRECTION_LEAD_LIMIT:-0.012}"
 
 if [[ "$G1_WRIST_CORRECTION_MODE" == execute && \
       "${G1_WRIST_CORRECTION_OPERATOR_ACK:-}" != G1_WRIST_CORRECTION_SUPERVISED ]]; then
