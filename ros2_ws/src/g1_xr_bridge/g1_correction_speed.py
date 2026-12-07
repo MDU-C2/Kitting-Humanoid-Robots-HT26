@@ -20,9 +20,12 @@ that gap at ~0.2 rad/s for ~100 ms, longer than 3 samples. A fast sample is
 tolerated for up to `catchup_samples` in a row when EVERY joint above the
 limit moves towards its command and still lags it by no more than
 `catchup_lag` rad, so the motion is bounded by a gap that already exists.
-Still an abort: any sample above the hard limit, moving away from the
-command or past it, a lag above `catchup_lag`, or more than
-`catchup_samples` fast samples in a row.
+A catching-up joint may reach `catchup_hard_limit` (0.45 rad/s): with a
+12 mrad lead limit a stuck wrist roll released at 0.324 rad/s (p8,
+2026-12-07). Still an abort: any sample above 0.30 rad/s that is not
+catching up, any sample above 0.45 rad/s, moving away from the command or
+past it, a lag above `catchup_lag`, or more than `catchup_samples` fast
+samples in a row.
 """
 import os
 
@@ -34,6 +37,7 @@ CONSECUTIVE = 3
 CATCHUP_LAG = 0.04
 CATCHUP_SAMPLES = 10
 CATCHUP_DEADBAND = 0.001
+CATCHUP_HARD_LIMIT = 0.45
 
 
 def filter_enabled():
@@ -59,11 +63,15 @@ class SpeedGuard:
 
     def __init__(self, filtered, error_type, joint_names=None,
                  limit=SPEED_LIMIT, hard_limit=HARD_LIMIT, consecutive=CONSECUTIVE,
-                 catchup=False, catchup_lag=CATCHUP_LAG, catchup_samples=CATCHUP_SAMPLES):
+                 catchup=False, catchup_lag=CATCHUP_LAG, catchup_samples=CATCHUP_SAMPLES,
+                 catchup_hard_limit=CATCHUP_HARD_LIMIT):
         if catchup and not filtered:
             raise ValueError('catch-up needs the filtered speed guard')
         if not 0.0 < float(catchup_lag) <= 0.06 or not 3 <= int(catchup_samples) <= 20:
             raise ValueError('catch-up limits outside 0..0.06 rad / 3..20 samples')
+        if not float(hard_limit) <= float(catchup_hard_limit) <= 0.5:
+            raise ValueError('catch-up hard limit must be between the hard limit and 0.5 rad/s')
+        self.catchup_hard_limit = float(catchup_hard_limit)
         self.filtered = bool(filtered)
         self.catchup = bool(catchup)
         self.catchup_lag = float(catchup_lag)
@@ -107,11 +115,13 @@ class SpeedGuard:
             return None
         if not self.filtered:
             raise self.error_type(message)
-        if peak > self.hard_limit:
+        catching_up = self.catchup and self._catching_up(velocity, speeds, measured, command)
+        hard = self.catchup_hard_limit if catching_up else self.hard_limit
+        if peak > hard:
             raise self.error_type(f'{message} ({self._name(index)} {peak:.3f}rad/s '
-                                  f'> {self.hard_limit:.2f} hard limit)')
+                                  f'> {hard:.2f} hard limit)')
         self.run += 1
-        if self.catchup and self._catching_up(velocity, speeds, measured, command):
+        if catching_up:
             if self.run > self.catchup_samples:
                 raise self.error_type(f'{message} ({self._name(index)} catching up for '
                                       f'{self.run} samples > {self.catchup_samples})')

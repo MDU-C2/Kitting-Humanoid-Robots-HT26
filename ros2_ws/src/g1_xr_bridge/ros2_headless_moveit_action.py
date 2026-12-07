@@ -207,7 +207,7 @@ class HeadlessMoveItAction(Node):
             'no collision checker in this action server; '
             'G1_WRIST_LOAD_ADAPTIVE_V1 response-aware final correction; '
             f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}; '
-            f'speed catch-up={"on (lag<=0.04rad, 10 samples)" if self.correction_speed_catchup else "off"}; '
+            f'speed catch-up={"on (lag<=0.04rad, 10 samples, 0.45rad/s)" if self.correction_speed_catchup else "off"}; '
             f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}; '
             f'lead limit={getattr(self, "correction_lead_limit", 0.0):.4f}rad')
         self.get_logger().warn(

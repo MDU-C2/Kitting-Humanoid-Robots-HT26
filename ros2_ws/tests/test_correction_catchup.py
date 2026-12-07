@@ -79,8 +79,16 @@ class CatchupTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, 'catching up for 11 samples'):
             for _ in range(11):
                 guard.check(vec(-0.15), 'fast', vec(-0.90), vec(-0.93))
-        with self.assertRaisesRegex(Stop, 'hard limit'):
-            self.guard().check(vec(-0.31), 'fast', vec(-0.90), vec(-0.93))
+        # p8 right_far: wrist roll released at 0.324 rad/s towards its command.
+        self.assertIn('catching up', self.guard().check(vec(-0.324), 'fast', vec(-0.90), vec(-0.93)))
+        with self.assertRaisesRegex(Stop, '0.46.* > 0.45 hard limit'):
+            self.guard().check(vec(-0.46), 'fast', vec(-0.90), vec(-0.93))
+        with self.assertRaisesRegex(Stop, '> 0.30 hard limit'):     # away from the command
+            self.guard().check(vec(+0.324), 'fast', vec(-0.90), vec(-0.93))
+        with self.assertRaisesRegex(Stop, '> 0.30 hard limit'):     # no positions known
+            self.guard().check(vec(-0.324), 'fast')
+        with self.assertRaisesRegex(Stop, '> 0.30 hard limit'):     # catch-up off
+            SpeedGuard(True, Stop).check(vec(-0.324), 'fast', vec(-0.90), vec(-0.93))
 
     def test_a_second_fast_joint_must_also_catch_up(self):
         v = vec(-0.2)
@@ -105,6 +113,8 @@ class CatchupTests(unittest.TestCase):
             SpeedGuard(False, Stop, catchup=True)
         with self.assertRaises(ValueError):
             SpeedGuard(True, Stop, catchup=True, catchup_lag=0.2)
+        with self.assertRaises(ValueError):
+            SpeedGuard(True, Stop, catchup=True, catchup_hard_limit=0.8)
         with patch.dict(os.environ, {'G1_CORRECTION_SPEED_FILTER': '0', 'G1_CORRECTION_SPEED_CATCHUP': '1'}):
             with self.assertRaises(ValueError):
                 catchup_enabled()

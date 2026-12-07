@@ -30,7 +30,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.012 rad: a joint that has not followed the correction may be commanded at most 12 mrad ahead of where it actually moved (0 = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
-| Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag or >0.30 rad/s still abort (0 = filter only) |
+| Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag, >0.30 rad/s when not catching up or >0.45 rad/s when catching up still abort (0 = filter only) |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
 Any value can still be overridden by putting it in front of the command.
@@ -100,6 +100,14 @@ mrad. Trajectory lag (<=~25 mrad) + 12 mrad lead stays within the 0.04 rad
 catch-up window, so such a release is tolerated and anything larger still
 aborts. The 6 mrad simulation result above assumed breakaway at 2-6 mrad,
 which the robot logs show is too low.
+
+Why 0.45 rad/s while catching up (p8, 2026-12-07): with the 12 mrad lead
+limit p8 reached 13/14, no goal needed more than 4 passes (no 5-pass aborts)
+and corrected goals averaged 1.15 mm. The one abort was a wrist roll
+releasing at 0.324 rad/s towards its command, just over the 0.30 hard limit
+(earlier maximum 0.291). A catching-up joint may now reach 0.45 rad/s; the
+motion is still bounded by its lag (<=0.04 rad, ~0.1 s). Not catching up,
+0.30 rad/s remains the hard limit.
 
 ## Start
 
