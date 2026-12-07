@@ -595,6 +595,7 @@ class ObjectPlanner:
                  approach_checkpoint_height=0.10,
                  align_place_yaw=True, max_place_yaw_deg=30.0,
                  place_align_object=None, place_yaw_search_deg=10.0,
+                 place_symmetry_search=True,
                  place_checkpoint_height=0.06,
                  place_velocity_scaling=0.40, place_acceleration_scaling=0.25,
                  arrival_tolerance_rad=0.05, release_tolerance=0.010,
@@ -639,6 +640,7 @@ class ObjectPlanner:
         self.max_place_yaw_deg = max_place_yaw_deg
         self.place_align_object = place_align_object
         self.place_yaw_search_deg = place_yaw_search_deg
+        self.place_symmetry_search = bool(place_symmetry_search)
         # Checkpoint ABOVE the release pose (m): the arm first goes there, then
         # descends straight to the release pose (staged strategy).
         self.place_checkpoint_height = place_checkpoint_height
@@ -1845,6 +1847,18 @@ class ObjectPlanner:
         while self.place_yaw_search_deg >= step - 1e-9:
             deltas += [step, -step]
             step += 5.0
+        # KARIS_PLACE_SYMMETRY_V1: a part with yaw symmetry (--yaw-period, 90
+        # for the ratblock) sits the same in its slot after one symmetry step.
+        # Rotating the hand by +/- one period swings the wrist from BEHIND the
+        # slot to its SIDE, which keeps a close tray reachable (the wrist
+        # otherwise ends up against the chest). Tried only after the normal
+        # candidates, +period first (wrist to the right of the slot for the
+        # right arm, to the left for the left arm).
+        period = self.yaw_period_deg
+        if self.place_symmetry_search and 0.0 < period < 360.0 - 1e-6:
+            first = period if self.arm == 'right' else -period
+            base = list(deltas)
+            deltas += [first + d for d in base] + [-first + d for d in base]
         chosen = None
         last_exc = None
         for delta in deltas:
@@ -1865,6 +1879,9 @@ class ObjectPlanner:
                 print(f'PLACE: selected live hole {hole_id} at {hole_xyz} pelvis')
                 print(f'PLACE: estimated OBJECT CENTER at {object_target} '
                       f'({self.release_clearance*100:.0f} cm above hole center).')
+            if abs(delta) > self.place_yaw_search_deg + 1e-6:
+                print(f'PLACE: symmetry candidate: hand rotated {delta:+.0f} deg '
+                      f'(part symmetric every {period:.0f} deg), wrist beside the slot.')
             print(f'PLACE: trying wrist yaw {yaw_try:+.1f} deg '
                   f'(pickup yaw {pickup_yaw_deg:+.1f}, offset rotated by '
                   f'{yaw_try - pickup_yaw_deg:+.1f} deg) -> wrist target '
@@ -3122,6 +3139,12 @@ def main():
     parser.add_argument('--place-yaw-search', type=float, default=10.0,
                         help='If the aligned release pose has no IK, also try yaw deviations up to '
                              'this many degrees in 5 deg steps (default 10; 0 = exact only).')
+    parser.add_argument('--place-symmetry-search', action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help='If no release pose is reachable, also try the hand rotated by one '
+                             '--yaw-period (part looks the same in its slot): the wrist then '
+                             'comes from the side of the slot, so a close tray stays reachable '
+                             '(default on; --no-place-symmetry-search = original).')
     parser.add_argument('--min-lift', type=float, default=None,
                         help='LAST RESORT only: if the full lift is impossible by every '
                              'method, accept a partial lift of at least this many metres. '
@@ -3285,6 +3308,7 @@ def main():
                                args.approach_checkpoint_height,
                                args.align_place_yaw, args.max_place_yaw,
                                args.place_align_object, args.place_yaw_search,
+                               args.place_symmetry_search,
                                args.place_checkpoint_height,
                                args.place_velocity_scaling, args.place_acceleration_scaling,
                                args.arrival_tolerance, args.release_tolerance,

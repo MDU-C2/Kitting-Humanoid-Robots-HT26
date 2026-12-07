@@ -147,6 +147,19 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(planner.count('tolerance_above = GOAL_JOINT_TOLERANCE_RAD'), 2)
         named = planner[planner.index("c.name = f'karis_kit_{group}_{pose_name}'"):]
         self.assertIn('j.tolerance_above = 0.01', named[:1500])
+        # Close tray: one symmetry step rotates the wrist to the side of the slot,
+        # tried only AFTER the normal yaw candidates.
+        place = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
+        place = place[:place.index('chosen = None')]
+        self.assertIn('base = list(deltas)', place)
+        self.assertIn('deltas += [first + d for d in base] + [-first + d for d in base]', place)
+        self.assertIn("parser.add_argument('--place-symmetry-search'", planner)
+        sig = planner[planner.index('    def __init__(self, arm, height'):]
+        call = planner[planner.index('client = ObjectPlanner('):]
+        self.assertLess(sig.index('place_yaw_search_deg=10.0'), sig.index('place_symmetry_search=True'))
+        self.assertLess(sig.index('place_symmetry_search=True'), sig.index('place_checkpoint_height='))
+        self.assertLess(call.index('args.place_yaw_search,'), call.index('args.place_symmetry_search,'))
+        self.assertLess(call.index('args.place_symmetry_search,'), call.index('args.place_checkpoint_height'))
 
 
 if __name__ == '__main__':
