@@ -1847,18 +1847,15 @@ class ObjectPlanner:
         while self.place_yaw_search_deg >= step - 1e-9:
             deltas += [step, -step]
             step += 5.0
-        # KARIS_PLACE_SYMMETRY_V1: a part with yaw symmetry (--yaw-period, 90
-        # for the ratblock) sits the same in its slot after one symmetry step.
-        # Rotating the hand by +/- one period swings the wrist from BEHIND the
-        # slot to its SIDE, which keeps a close tray reachable (the wrist
-        # otherwise ends up against the chest). Tried only after the normal
-        # candidates, +period first (wrist to the right of the slot for the
-        # right arm, to the left for the left arm).
-        period = self.yaw_period_deg
-        if self.place_symmetry_search and 0.0 < period < 360.0 - 1e-6:
-            first = period if self.arm == 'right' else -period
+        # KARIS_PLACE_SYMMETRY_V1: the ratblock is a rectangular block, so it
+        # sits the same in its slot only after a 180 deg turn (NOT 90: a 90 deg
+        # turn would not fit; --yaw-period stays the pick-side setting). Turning
+        # the hand 180 deg moves the wrist from BEHIND the slot to IN FRONT of
+        # it, which keeps a close tray away from the chest. Tried only after the
+        # normal candidates.
+        if self.place_symmetry_search:
             base = list(deltas)
-            deltas += [first + d for d in base] + [-first + d for d in base]
+            deltas += [180.0 + d for d in base]
         chosen = None
         last_exc = None
         for delta in deltas:
@@ -3141,9 +3138,9 @@ def main():
                              'this many degrees in 5 deg steps (default 10; 0 = exact only).')
     parser.add_argument('--place-symmetry-search', action=argparse.BooleanOptionalAction,
                         default=True,
-                        help='If no release pose is reachable, also try the hand rotated by one '
-                             '--yaw-period (part looks the same in its slot): the wrist then '
-                             'comes from the side of the slot, so a close tray stays reachable '
+                        help='If no release pose is reachable, also try the hand turned 180 deg '
+                             '(the rectangular part looks the same in its slot): the wrist then '
+                             'comes from the far side of the slot, so a close tray stays reachable '
                              '(default on; --no-place-symmetry-search = original).')
     parser.add_argument('--min-lift', type=float, default=None,
                         help='LAST RESORT only: if the full lift is impossible by every '

@@ -147,12 +147,13 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(planner.count('tolerance_above = GOAL_JOINT_TOLERANCE_RAD'), 2)
         named = planner[planner.index("c.name = f'karis_kit_{group}_{pose_name}'"):]
         self.assertIn('j.tolerance_above = 0.01', named[:1500])
-        # Close tray: one symmetry step rotates the wrist to the side of the slot,
+        # Close tray: the rectangular part fits again after 180 deg (never 90),
         # tried only AFTER the normal yaw candidates.
         place = planner[planner.index('# KARIS_PLACE_SYMMETRY_V1'):]
         place = place[:place.index('chosen = None')]
         self.assertIn('base = list(deltas)', place)
-        self.assertIn('deltas += [first + d for d in base] + [-first + d for d in base]', place)
+        self.assertIn('deltas += [180.0 + d for d in base]', place)
+        self.assertNotIn('yaw_period_deg', place)
         self.assertIn("parser.add_argument('--place-symmetry-search'", planner)
         sig = planner[planner.index('    def __init__(self, arm, height'):]
         call = planner[planner.index('client = ObjectPlanner('):]
