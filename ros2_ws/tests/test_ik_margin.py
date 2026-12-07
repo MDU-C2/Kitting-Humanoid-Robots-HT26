@@ -165,7 +165,7 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('reviewed=place.descent_trajectory)', planner)
         low = planner[planner.index('    def plan_place_lowering('):]
         low = low[:low.index('    def check_refreshed_descent_preview(')]
-        self.assertIn('if swing <= self.PLACE_CARTESIAN_SWING_RAD:', low)
+        self.assertIn('if cart_margin_ok and swing <= self.PLACE_CARTESIAN_SWING_RAD:', low)
         self.assertIn('self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)', low)
         self.assertIn('raise last_exc', low)
         self.assertIn("if p.z > start_z + 0.002 or p.z < target_xyz[2] - 0.002:", low)
@@ -179,6 +179,22 @@ class SourceContractTests(unittest.TestCase):
         self.assertLess(sig.index('place_symmetry_search=True'), sig.index('place_checkpoint_height='))
         self.assertLess(call.index('args.place_yaw_search,'), call.index('args.place_symmetry_search,'))
         self.assertLess(call.index('args.place_symmetry_search,'), call.index('args.place_checkpoint_height'))
+
+
+    def test_kitting_goals_keep_joint_margin(self):
+        planner = (SCRIPTS / 'test4.py').read_text(encoding='utf-8')
+        helper = planner[planner.index('    def require_joint_margin('):]
+        helper = helper[:helper.index('    def plan_checkpoint(')]
+        self.assertIn('if margin < ik_margin.MIN_MARGIN_RAD:', helper)
+        checkpoint = planner[planner.index('    def plan_checkpoint('):]
+        checkpoint = checkpoint[:checkpoint.index('\n    def ', 10)]
+        # Both checkpoint sources are checked (lift path end and separate IK).
+        self.assertIn("self.require_joint_margin('grasp->checkpoint (lift path)', cp_joints)", checkpoint)
+        self.assertIn("self.require_joint_margin('checkpoint IK', cp_joints)", checkpoint)
+        low = planner[planner.index('    def plan_place_lowering('):]
+        low = low[:low.index('    def check_joint_lowering_path(')]
+        self.assertEqual(low.count('self.require_joint_margin(label'), 3)
+        self.assertIn('if cartesian is None or not cart_margin_ok:', low)
 
 
 if __name__ == '__main__':

@@ -2266,18 +2266,31 @@ class ObjectPlanner:
         if mode == 'cartesian':
             if cartesian is None:
                 raise cart_exc
+            cjt = cartesian.joint_trajectory
+            self.require_joint_margin(label, dict(zip(cjt.joint_names,
+                                                      cjt.points[-1].positions)))
             return cartesian, 'cartesian'
         swing = None
+        cart_margin_ok = False
         if cartesian is not None:
             jt = cartesian.joint_trajectory
             idx = [list(jt.joint_names).index(j) for j in self.joints]
             swing = max(abs(jt.points[-1].positions[i] - jt.points[0].positions[i])
                         for i in idx)
-            if swing <= self.PLACE_CARTESIAN_SWING_RAD:
+            try:
+                self.require_joint_margin(label, dict(zip(jt.joint_names,
+                                                          jt.points[-1].positions)))
+                cart_margin_ok = True
+            except RuntimeError as exc:
+                cart_exc = exc
+                print(f'{label}: Cartesian lowering rejected ({exc}); trying joint-space '
+                      'lowering.')
+            if cart_margin_ok and swing <= self.PLACE_CARTESIAN_SWING_RAD:
                 return cartesian, 'cartesian'
-            print(f'{label}: straight Cartesian lowering swings a joint by {swing:.2f} rad '
-                  f'(> {self.PLACE_CARTESIAN_SWING_RAD:.2f}; wrist near roll/yaw '
-                  'alignment); trying joint-space lowering.')
+            if cart_margin_ok:
+                print(f'{label}: straight Cartesian lowering swings a joint by {swing:.2f} '
+                      f'rad (> {self.PLACE_CARTESIAN_SWING_RAD:.2f}; wrist near roll/yaw '
+                      'alignment); trying joint-space lowering.')
         path_seeds = []
         if cartesian is not None:
             # The Cartesian end is a valid release solution; points part-way
@@ -2290,7 +2303,7 @@ class ObjectPlanner:
             return self.plan_joint_lowering(label, joints, target_xyz, locked_quat,
                                             extra_seeds=path_seeds), 'joint'
         except RuntimeError as exc:
-            if cartesian is None:
+            if cartesian is None or not cart_margin_ok:
                 raise RuntimeError(f'{cart_exc}; joint-space lowering also failed: {exc}')
             print(f'{label}: joint-space lowering rejected ({exc}); keeping the '
                   'Cartesian lowering.')
@@ -2332,6 +2345,7 @@ class ObjectPlanner:
                 break
             trajectory, duration = self._min_jerk_trajectory(start, goal_joints, travel)
             try:
+                self.require_joint_margin(label, goal_joints)
                 self.check_joint_lowering_path(label, trajectory, target_xyz, locked_quat)
             except RuntimeError as exc:
                 last_exc = exc
@@ -2606,6 +2620,20 @@ class ObjectPlanner:
 
     # ---- Checkpoint above the grasp pose ----
 
+    def require_joint_margin(self, label, joints):
+        """KARIS_GOAL_MARGIN_V1: refuse a goal within MIN_MARGIN_RAD (0.05) of
+        a URDF joint limit. The wrist correction aborts at 0.015 rad, so such a
+        goal ends as CONTROL_FAILED (2026-12-07: lift-path checkpoint had
+        right_wrist_pitch 0.010 rad from its limit; approach aborted twice)."""
+        if getattr(self, 'ik_limits', None) is None:
+            self.ik_limits = ik_margin.load_limits(arm_urdf_path(), self.joints)
+        margin, joint = ik_margin.min_margin({j: float(joints[j]) for j in self.joints},
+                                             self.ik_limits)
+        if margin < ik_margin.MIN_MARGIN_RAD:
+            raise RuntimeError(f'{label}: end joints only {margin:.3f} rad from the '
+                               f'{joint} limit (need {ik_margin.MIN_MARGIN_RAD:.2f})')
+        return margin
+
     def plan_checkpoint(self, grasp_xyz, grasp_quat, grasp_joints):
         """Choose a wrist checkpoint ABOVE the grasp pose and verify, at planning
         time, that the straight path checkpoint -> grasp (descent) AND grasp ->
@@ -2636,6 +2664,7 @@ class ObjectPlanner:
                     'grasp->checkpoint (lift path)', grasp_joints, cp_xyz, grasp_quat)
                 end = lift.joint_trajectory
                 cp_joints = dict(zip(end.joint_names, end.points[-1].positions))
+                self.require_joint_margin('grasp->checkpoint (lift path)', cp_joints)
                 descent = self.plan_cartesian_descent_from_joint_positions(
                     'checkpoint->grasp (descent)', cp_joints, grasp_xyz, grasp_quat)
             except RuntimeError as exc:
@@ -2665,6 +2694,7 @@ class ObjectPlanner:
                 if code != 1 or cp_joints is None:
                     continue
                 try:
+                    self.require_joint_margin('checkpoint IK', cp_joints)
                     descent = self.plan_cartesian_descent_from_joint_positions(
                         'checkpoint->grasp (descent)', cp_joints, grasp_xyz, grasp_quat)
                     self.plan_cartesian_descent_from_joint_positions(
