@@ -26,7 +26,8 @@ from xr_ipc_protocol import transact
 from g1_wrist_pose import WristFK
 from g1_wrist_correction import WristCorrection, CorrectionError, JointResponseEstimator, limits_from_urdf, parse_joint_cost
 from g1_stage_log import StageRecord, append_record, stage_log_path
-from g1_correction_speed import SpeedGuard, filter_enabled as correction_speed_filter_enabled
+from g1_correction_speed import (SpeedGuard, filter_enabled as correction_speed_filter_enabled,
+                                 catchup_enabled as correction_speed_catchup_enabled)
 import yaml
 
 ACTION = '/g1_xr_bridge/follow_joint_trajectory'
@@ -183,6 +184,9 @@ class HeadlessMoveItAction(Node):
         # G1_CORRECTION_SPEED_FILTER_V1: 0 (default) = original single-sample
         # 0.12rad/s abort during correction; 1 = tolerate short stick-slip spikes.
         self.correction_speed_filter = correction_speed_filter_enabled()
+        # G1_CORRECTION_SPEED_CATCHUP_V1: 1 = also tolerate a joint closing its
+        # existing lag towards the command (<=0.04rad, <=10 samples).
+        self.correction_speed_catchup = correction_speed_catchup_enabled()
         # G1_SUCCESS_HOLD_MODE_V1: what XR holds after an ordinary success.
         # measured (default, original): HOLD captures the measured joints, so
         # only gravity feed-forward holds the arm and any residual error stays.
@@ -203,6 +207,7 @@ class HeadlessMoveItAction(Node):
             'no collision checker in this action server; '
             'G1_WRIST_LOAD_ADAPTIVE_V1 response-aware final correction; '
             f'speed filter={"on (3 samples, 0.30rad/s hard)" if self.correction_speed_filter else "off"}; '
+            f'speed catch-up={"on (lag<=0.04rad, 10 samples)" if self.correction_speed_catchup else "off"}; '
             f'joint cost={getattr(self, "correction_joint_cost_text", "") or "none"}; '
             f'lead limit={getattr(self, "correction_lead_limit", 0.0):.4f}rad')
         self.get_logger().warn(
@@ -262,11 +267,12 @@ class HeadlessMoveItAction(Node):
         low_progress_passes = 0
         current_cmd = np.asarray(final_q, dtype=float).copy()
         overall_start = time.monotonic()
-        guard = SpeedGuard(self.correction_speed_filter, CorrectionError, ARM_JOINT_NAMES)
+        guard = SpeedGuard(self.correction_speed_filter, CorrectionError, ARM_JOINT_NAMES,
+                           catchup=self.correction_speed_catchup)
         start_measured = None  # G1_CORRECTION_ANTIWINDUP_V1 reference
 
-        def speed_ok(velocity, message):
-            spike = guard.check(velocity, message)
+        def speed_ok(velocity, message, measured=None, command=None):
+            spike = guard.check(velocity, message, measured, command)
             if spike:
                 self.get_logger().warn(f'WRIST_CORRECTION_SPEED_SPIKE tolerated: {spike}')
             return spike is None
@@ -276,7 +282,7 @@ class HeadlessMoveItAction(Node):
             if time.monotonic() - overall_start > 8.0:
                 raise CorrectionError('Wrist correction exceeded 8-second time budget')
             _, actual, dq = state()
-            while not speed_ok(dq, 'Measured joint speed above 0.12rad/s before correction'):
+            while not speed_ok(dq, 'Measured joint speed above 0.12rad/s before correction', actual, current_cmd):
                 time.sleep(0.02)  # filtered mode only: re-sample until calm or abort
                 _, actual, dq = state()
             ok, score, errors = controller.metrics(final_q, actual, active_wrists)
@@ -312,7 +318,7 @@ class HeadlessMoveItAction(Node):
                 _, physical, velocity = state()
                 if np.max(np.abs(physical - command)) > 0.15:
                     raise CorrectionError('Hardware tracking watchdog triggered during correction (>0.15rad)')
-                speed_ok(velocity, 'Unexpected measured joint speed >0.12rad/s during correction')
+                speed_ok(velocity, 'Unexpected measured joint speed >0.12rad/s during correction', physical, command)
                 if blend >= 1.0:
                     break
                 time.sleep(0.02)
@@ -328,7 +334,7 @@ class HeadlessMoveItAction(Node):
                 _, physical, velocity = state()
                 if np.max(np.abs(physical - current_cmd)) > 0.15:
                     raise CorrectionError('Hardware tracking watchdog triggered while correcting')
-                speed_ok(velocity, 'Measured joint speed too high while correcting')
+                speed_ok(velocity, 'Measured joint speed too high while correcting', physical, current_cmd)
                 time.sleep(0.02)
             micro_after_status, actual, dq = state()
             # G1_MICRO_MOTION_RESPONSE_DIAGNOSTICS_V1: telemetry ONLY.

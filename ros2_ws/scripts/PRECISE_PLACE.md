@@ -30,6 +30,7 @@ encoders + URDF; bending, backlash and hand mounting are not visible.
 | Correction anti-windup | `run_g1_precise.sh` (`G1_CORRECTION_LEAD_LIMIT`) | 0.006 rad: a joint that has not followed the correction may be commanded at most 6 mrad ahead of where it actually moved (0 = original) |
 | IK choice | `karis_object_review_execute.py` (`--ik-margin-seeds`), `Karis_pickplace_wrist.py` (`KARIS_IK_MARGIN_SEEDS`) | if the IK solution is <0.10 rad from a joint limit, 12 extra seeds; keep one with ≥0.05 rad (0 = original) |
 | Correction speed watchdog | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_FILTER=1`) | abort at 0.12 rad/s for 3 samples in a row (~60 ms) or at once above 0.30 rad/s, instead of on one sample |
+| Correction speed catch-up | `run_g1_precise.sh` (`G1_CORRECTION_SPEED_CATCHUP=1`, needs the filter) | a joint above 0.12 rad/s is tolerated for up to 10 samples (~200 ms) while it moves towards its command and lags it by ≤0.04 rad; away from / past the command, larger lag or >0.30 rad/s still abort (0 = filter only) |
 | Marc network and Inspire hand settings | `run_g1_precise.sh` | the tested command from `startG1_KARIS_planner.md` |
 
 Any value can still be overridden by putting it in front of the command.
@@ -75,6 +76,18 @@ static friction on the logged goals: no limit 1/12 converged (11 slips),
 6 mrad 12/12 with the largest jump 6 mrad, 5 and 4 mrad stalled (3/12, 4/12).
 Without friction 6 mrad changes nothing (12/12). Logged in the banner as
 `lead_limit`.
+
+Why the speed catch-up: p6 (2026-12-07) reached 13/14 goals, wrist mean
+1.34 mm (p5 1.43). The one abort, `right_rotated`, was not wind-up: the wrist
+roll already lagged its goal by 24 mrad when the trajectory ended (friction),
+and the first 6 mrad correction step released it. It then closed that gap at
+0.17-0.21 rad/s for 3 samples and the speed filter aborted. That motion is
+bounded by a gap that already exists, so it is now tolerated while every fast
+joint moves towards its command, still lags it (>1 mrad) and the lag is
+≤0.04 rad, for at most 10 samples in a row. Moving away from or past the
+command, a larger lag, more than 10 samples or one sample >0.30 rad/s abort
+as before; the 0.15 rad tracking watchdogs are unchanged. Tolerated samples
+are logged as `WRIST_CORRECTION_SPEED_SPIKE ... catching up lag=...`.
 
 ## Start
 

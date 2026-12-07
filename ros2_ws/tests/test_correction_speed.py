@@ -71,7 +71,7 @@ class SpeedGuardTests(unittest.TestCase):
         self.assertNotIn('> 0.12', text)
         self.assertGreaterEqual(full.count('np.max(np.abs(velocity)) > 0.12'), 1)
         self.assertEqual(text.count("speed_ok(velocity, '"), 2)
-        self.assertIn("while not speed_ok(dq, 'Measured joint speed above 0.12rad/s before correction')", text)
+        self.assertIn("while not speed_ok(dq, 'Measured joint speed above 0.12rad/s before correction', actual, current_cmd)", text)
         # The 0.15 rad hardware tracking watchdogs are untouched.
         self.assertEqual(text.count('np.max(np.abs(physical - command)) > 0.15'), 1)
         self.assertEqual(text.count('np.max(np.abs(physical - current_cmd)) > 0.15'), 1)

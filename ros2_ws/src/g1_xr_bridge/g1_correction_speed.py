@@ -12,6 +12,17 @@ tolerates such short spikes and still aborts on:
   * any single sample above `hard_limit` (0.30 rad/s).
 Both thresholds and the original 0.15 rad tracking watchdog are unchanged
 otherwise; the filter only decides how many samples it takes.
+
+G1_CORRECTION_SPEED_CATCHUP_V1 (G1_CORRECTION_SPEED_CATCHUP=1, needs the
+filter): a joint stuck by friction can lag its command by ~0.02-0.03 rad when
+the trajectory ends. The first correction step breaks it loose and it closes
+that gap at ~0.2 rad/s for ~100 ms, longer than 3 samples. A fast sample is
+tolerated for up to `catchup_samples` in a row when EVERY joint above the
+limit moves towards its command and still lags it by no more than
+`catchup_lag` rad, so the motion is bounded by a gap that already exists.
+Still an abort: any sample above the hard limit, moving away from the
+command or past it, a lag above `catchup_lag`, or more than
+`catchup_samples` fast samples in a row.
 """
 import os
 
@@ -20,6 +31,9 @@ import numpy as np
 SPEED_LIMIT = 0.12
 HARD_LIMIT = 0.30
 CONSECUTIVE = 3
+CATCHUP_LAG = 0.04
+CATCHUP_SAMPLES = 10
+CATCHUP_DEADBAND = 0.001
 
 
 def filter_enabled():
@@ -29,14 +43,31 @@ def filter_enabled():
     return text == '1'
 
 
+def catchup_enabled():
+    text = os.environ.get('G1_CORRECTION_SPEED_CATCHUP', '0').strip()
+    if text not in ('0', '1'):
+        raise ValueError('G1_CORRECTION_SPEED_CATCHUP must be 0 or 1')
+    if text == '1' and not filter_enabled():
+        raise ValueError('G1_CORRECTION_SPEED_CATCHUP=1 needs G1_CORRECTION_SPEED_FILTER=1')
+    return text == '1'
+
+
 class SpeedGuard:
     """Call check(velocity) once per encoder sample. Returns None while the
     motion is acceptable, a spike description when a short spike is tolerated,
     and raises `error_type(message)` when the correction must abort."""
 
     def __init__(self, filtered, error_type, joint_names=None,
-                 limit=SPEED_LIMIT, hard_limit=HARD_LIMIT, consecutive=CONSECUTIVE):
+                 limit=SPEED_LIMIT, hard_limit=HARD_LIMIT, consecutive=CONSECUTIVE,
+                 catchup=False, catchup_lag=CATCHUP_LAG, catchup_samples=CATCHUP_SAMPLES):
+        if catchup and not filtered:
+            raise ValueError('catch-up needs the filtered speed guard')
+        if not 0.0 < float(catchup_lag) <= 0.06 or not 3 <= int(catchup_samples) <= 20:
+            raise ValueError('catch-up limits outside 0..0.06 rad / 3..20 samples')
         self.filtered = bool(filtered)
+        self.catchup = bool(catchup)
+        self.catchup_lag = float(catchup_lag)
+        self.catchup_samples = int(catchup_samples)
         self.error_type = error_type
         self.joint_names = joint_names
         self.limit = float(limit)
@@ -50,8 +81,23 @@ class SpeedGuard:
             return f'joint{index}'
         return self.joint_names[index]
 
-    def check(self, velocity, message):
-        speeds = np.abs(np.asarray(velocity, dtype=float))
+    def _catching_up(self, velocity, speeds, measured, command):
+        """True when every joint above the limit moves towards its command
+        and lags it by at most catchup_lag."""
+        if measured is None or command is None:
+            return False
+        lag = np.asarray(command, dtype=float) - np.asarray(measured, dtype=float)
+        if lag.shape != speeds.shape or not np.isfinite(lag).all():
+            return False
+        fast = speeds > self.limit
+        toward = np.sign(velocity[fast]) == np.sign(lag[fast])
+        behind = np.abs(lag[fast]) > CATCHUP_DEADBAND
+        small = np.abs(lag[fast]) <= self.catchup_lag
+        return bool(np.all(toward & behind & small))
+
+    def check(self, velocity, message, measured=None, command=None):
+        velocity = np.asarray(velocity, dtype=float)
+        speeds = np.abs(velocity)
         if not np.isfinite(speeds).all():
             raise self.error_type(f'{message} (non-finite joint speed)')
         index = int(np.argmax(speeds))
@@ -65,6 +111,14 @@ class SpeedGuard:
             raise self.error_type(f'{message} ({self._name(index)} {peak:.3f}rad/s '
                                   f'> {self.hard_limit:.2f} hard limit)')
         self.run += 1
+        if self.catchup and self._catching_up(velocity, speeds, measured, command):
+            if self.run > self.catchup_samples:
+                raise self.error_type(f'{message} ({self._name(index)} catching up for '
+                                      f'{self.run} samples > {self.catchup_samples})')
+            self.tolerated += 1
+            lag = float(np.asarray(command, dtype=float)[index] - np.asarray(measured, dtype=float)[index])
+            return (f'{self._name(index)} {peak:.3f}rad/s catching up lag={lag:+.4f}rad '
+                    f'sample {self.run}/{self.catchup_samples}')
         if self.run >= self.consecutive:
             raise self.error_type(f'{message} ({self._name(index)} above {self.limit:.2f}rad/s '
                                   f'for {self.run} samples)')
