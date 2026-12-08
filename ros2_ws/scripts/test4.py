@@ -288,7 +288,14 @@ class PlannedPlacement:
 
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
 # reach check so it looks at the same spot.
-PLACE_OFFSET_XY = (0.009, 0.009)
+# Pelvis-frame correction added to every slot position (x forward, y left).
+# 2026-12-08: y +0.009 -> -0.004; two placements landed 1.0 and 1.5 cm too far left.
+PLACE_OFFSET_XY = (0.009, -0.004)
+
+
+def set_place_offset(x, y):
+    global PLACE_OFFSET_XY
+    PLACE_OFFSET_XY = (float(x), float(y))
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -3612,6 +3619,10 @@ def main():
                              'grip the ratblock exactly across its width, place it at the exact '
                              'slot angle, refuse a pick that cannot be placed, and suggest the '
                              'other arm or a tray move (default on).')
+    parser.add_argument('--place-offset-x', type=float, default=PLACE_OFFSET_XY[0],
+                        help='Placement correction in pelvis X, forward + (m, within +/-0.03).')
+    parser.add_argument('--place-offset-y', type=float, default=PLACE_OFFSET_XY[1],
+                        help='Placement correction in pelvis Y, left + (m, within +/-0.03).')
     parser.add_argument('--place-max-yaw-error', type=float, default=3.0,
                         help='Largest slot-angle error (deg) a ratblock placement may have when '
                              'the reach check is on (default 3; the chamfer did not take 10).')
@@ -3649,6 +3660,12 @@ def main():
                              '/workspace/karis_goal_logs/<arm>_execution_accuracy.csv; '
                              'one row per successful measured execution with bullseye SVG and 3D HTML')
     args = parser.parse_args()
+    for value in (args.place_offset_x, args.place_offset_y):
+        if not (math.isfinite(value) and abs(value) <= 0.03):
+            parser.error('--place-offset-x/-y must be within +/-0.03 m')
+    set_place_offset(args.place_offset_x, args.place_offset_y)
+    print(f'PLACE OFFSET: x {args.place_offset_x * 1000:+.0f} mm (forward), '
+          f'y {args.place_offset_y * 1000:+.0f} mm (left).')
     if not math.isfinite(args.place_max_yaw_error) or not 0.0 <= args.place_max_yaw_error <= 10.0:
         parser.error('--place-max-yaw-error must be in [0,10] degrees')
     # Read each default from the selected arm, while allowing independent CLI
