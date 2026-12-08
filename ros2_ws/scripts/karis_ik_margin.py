@@ -21,6 +21,10 @@ MIN_MARGIN_RAD = 0.05
 # Above this, a solution is considered comfortable; then prefer small travel.
 PREFERRED_MARGIN_RAD = 0.10
 SPREADS_RAD = (0.25, 0.5, 0.8)
+# The first solution is kept without trying other seeds only if no joint moves
+# more than this (2026-12-08: KDL alternated between 0.95 and 2.0 rad for one
+# pick, i.e. a 2.6 s or a 4.6 s approach to the same wrist pose).
+COMFORT_TRAVEL_RAD = 1.2
 
 
 def load_limits(urdf_path, joints):
@@ -105,7 +109,7 @@ def choose(solutions, current, limits, min_margin_rad=MIN_MARGIN_RAD,
 def search(solve, current, limits, extra_seeds=12, rng=None,
            min_margin_rad=MIN_MARGIN_RAD, preferred_margin_rad=PREFERRED_MARGIN_RAD):
     """Run IK from the current state and, if that solution is too close to a
-    limit, from extra seeds.
+    limit or needs a long joint travel, from extra seeds.
 
     solve(seed_dict) -> (code, values_or_None) where code 1 = success.
     Returns (code, values, info). code is the first call's code if no seed
@@ -116,7 +120,9 @@ def search(solve, current, limits, extra_seeds=12, rng=None,
     if code == 1:
         solutions.append(first)
         margin, _ = min_margin(first, limits)
-        if margin >= preferred_margin_rad or extra_seeds <= 0:
+        comfortable = (margin >= preferred_margin_rad and
+                       travel(first, current, limits) <= COMFORT_TRAVEL_RAD)
+        if comfortable or extra_seeds <= 0:
             values, info = choose(solutions, current, limits, min_margin_rad, preferred_margin_rad)
             info['seeds_tried'] = 1
             return 1, values, info
