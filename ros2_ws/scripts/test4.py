@@ -291,7 +291,9 @@ class PlannedPlacement:
 # Pelvis-frame correction added to every slot position (x forward, y left).
 # 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
 # left) -> -0.009 (the next one was still 0.5 cm too far left).
-PLACE_OFFSET_XY = (0.009, -0.009)
+# With the 10 deg hand turn below: y -0.009 -> -0.002 (landed 7.5 mm too far
+# right; -0.002 was confirmed), x 0.009 -> 0.014 (landed 5 mm too close).
+PLACE_OFFSET_XY = (0.014, -0.002)
 # Ratblock placement: extra hand turn (deg, counter-clockwise from above). The
 # right hand left the part about 10 deg clockwise of the slot in every placement
 # on 2026-12-08 although the wrist was within 1 deg. Not measured for the left.
