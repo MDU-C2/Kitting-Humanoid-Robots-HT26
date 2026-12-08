@@ -289,8 +289,13 @@ class PlannedPlacement:
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
 # reach check so it looks at the same spot.
 # Pelvis-frame correction added to every slot position (x forward, y left).
-# 2026-12-08: y +0.009 -> -0.004; two placements landed 1.0 and 1.5 cm too far left.
-PLACE_OFFSET_XY = (0.009, -0.004)
+# 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
+# left) -> -0.009 (the next one was still 0.5 cm too far left).
+PLACE_OFFSET_XY = (0.009, -0.009)
+# Ratblock placement: extra hand turn (deg, counter-clockwise from above). The
+# right hand left the part about 10 deg clockwise of the slot in every placement
+# on 2026-12-08 although the wrist was within 1 deg. Not measured for the left.
+PLACE_YAW_OFFSET_DEG = {'right': 10.0, 'left': 0.0}
 
 
 def set_place_offset(x, y):
@@ -988,7 +993,7 @@ class ObjectPlanner:
         return '\n'.join(lines)
 
     def place_reference(self, hole, hole_id):
-        """(ref_yaw, tray_xy) for a hole, as plan_place aligns it."""
+        """(ref_yaw incl. the hand-turn offset, tray_xy), as plan_place aligns it."""
         label, ref, align_id = self.resolve_place_alignment(hole, hole_id)
         if ref is None:
             return None, None
@@ -999,7 +1004,7 @@ class ObjectPlanner:
                 tray_xy = (tray.pose.position.x, tray.pose.position.y)
             except RuntimeError:
                 pass
-        return ref, tray_xy
+        return ref + self.place_yaw_offset_deg, tray_xy
 
     def empty_ratblock_holes(self):
         msg = self.new_objects()
@@ -2069,11 +2074,13 @@ class ObjectPlanner:
         if reach_place:
             grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
                         + 90.0) % 180.0 - 90.0
-            wanted_set = karis_reach.place_headings(align_ref_yaw - grip_err)
+            slot_heading = align_ref_yaw + self.place_yaw_offset_deg
+            wanted_set = karis_reach.place_headings(slot_heading - grip_err)
             ordered = self.order_by_map(object_target[:2], wanted_set)
             place_yaw = ordered[0]
             print(f'REACH: slot needs hand heading {wanted_set[0]:+.1f} or '
-                  f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}); trying '
+                  f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}, '
+                  f'yaw offset {self.place_yaw_offset_deg:+.1f}); trying '
                   f'{ordered[0]:+.1f} first, at most {self.place_max_yaw_error:.0f} deg off.')
 
         # Yaw candidates: the aligned yaw first, then small deviations, used only
@@ -2162,7 +2169,7 @@ class ObjectPlanner:
                     pass
             raise RuntimeError(f'{last_exc}\n' + self.reach_refusal(
                 f'place in {hole_id}', object_target[:2], wanted_set,
-                (align_ref_yaw, tray_xy)))
+                (slot_heading, tray_xy)))
         if chosen is None:
             raise RuntimeError(
                 f'No reachable release pose for yaw {place_yaw:+.1f} deg '
@@ -3623,6 +3630,9 @@ def main():
                         help='Placement correction in pelvis X, forward + (m, within +/-0.03).')
     parser.add_argument('--place-offset-y', type=float, default=PLACE_OFFSET_XY[1],
                         help='Placement correction in pelvis Y, left + (m, within +/-0.03).')
+    parser.add_argument('--place-yaw-offset', type=float, default=None,
+                        help='Extra hand turn when placing a ratblock (deg, counter-clockwise '
+                             'from above +, within +/-20; default right 10, left 0).')
     parser.add_argument('--place-max-yaw-error', type=float, default=3.0,
                         help='Largest slot-angle error (deg) a ratblock placement may have when '
                              'the reach check is on (default 3; the chamfer did not take 10).')
@@ -3666,6 +3676,11 @@ def main():
     set_place_offset(args.place_offset_x, args.place_offset_y)
     print(f'PLACE OFFSET: x {args.place_offset_x * 1000:+.0f} mm (forward), '
           f'y {args.place_offset_y * 1000:+.0f} mm (left).')
+    if args.place_yaw_offset is None:
+        args.place_yaw_offset = PLACE_YAW_OFFSET_DEG[args.arm]
+    if not (math.isfinite(args.place_yaw_offset) and abs(args.place_yaw_offset) <= 20.0):
+        parser.error('--place-yaw-offset must be within +/-20 degrees')
+    print(f'PLACE YAW OFFSET: {args.place_yaw_offset:+.1f} deg (counter-clockwise +).')
     if not math.isfinite(args.place_max_yaw_error) or not 0.0 <= args.place_max_yaw_error <= 10.0:
         parser.error('--place-max-yaw-error must be in [0,10] degrees')
     # Read each default from the selected arm, while allowing independent CLI
@@ -3812,6 +3827,7 @@ def main():
                                args.side_offset_per_deg, args.backoff_per_deg)
         client.reach_check = bool(args.reach_check)
         client.place_max_yaw_error = float(args.place_max_yaw_error)
+        client.place_yaw_offset_deg = float(args.place_yaw_offset)
         client.allow_unplaceable_pick = bool(args.allow_unplaceable_pick)
         client.reach_maps = {}
         if client.reach_check:

@@ -141,7 +141,11 @@ class PlannerContractTests(unittest.TestCase):
         # refusal with advice only after MoveIt finds nothing.
         place = src[src.index('    def plan_place('):]
         place = place[:place.index('\n    def ', 10)]
-        self.assertIn('karis_reach.place_headings(align_ref_yaw - grip_err)', place)
+        self.assertIn('slot_heading = align_ref_yaw + self.place_yaw_offset_deg', place)
+        self.assertIn('karis_reach.place_headings(slot_heading - grip_err)', place)
+        # The pick-time check must look at the same (offset) slot heading.
+        self.assertIn('return ref + self.place_yaw_offset_deg, tray_xy', src)
+        self.assertIn('client.place_yaw_offset_deg = float(args.place_yaw_offset)', src)
         self.assertIn('for h in ordered for d in small]', place)
         self.assertIn('if chosen is None and reach_place:', place)
         self.assertIn('self.reach_refusal(', place)
