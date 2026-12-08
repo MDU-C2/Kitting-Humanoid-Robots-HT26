@@ -288,7 +288,8 @@ class PlannedPlacement:
 
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
 # reach check so it looks at the same spot.
-# Pelvis-frame correction added to every slot position (x forward, y left).
+# Correction added to every slot position (x forward, y left), given at the hand
+# heading PLACE_OFFSET_HEADING_DEG.
 # 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
 # left) -> -0.009 (the next one was still 0.5 cm too far left).
 # With the 10 deg hand turn below: y -0.009 -> -0.002 (landed 7.5 mm too far
@@ -296,6 +297,10 @@ class PlannedPlacement:
 # Both runs give the same ideal wrist position; these values reproduce it with
 # KARIS_STEADY_PLACE_V1 (slot read before the pick, calibrated grip offset).
 PLACE_OFFSET_XY = (0.013, -0.001)
+# The offset was tuned with the hand released at this heading and belongs to the
+# grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
+# too far right when the robot stood 8-12 deg differently to the tray.)
+PLACE_OFFSET_HEADING_DEG = 5.8
 STEADY_SLOT_LIMIT_M = 0.010
 STEADY_GRIP_LIMIT_M = 0.015
 STEADY_SLOT_MAX_AGE_S = 900.0
@@ -315,6 +320,11 @@ HAND_RETRY_WAIT_S = 2.5
 def set_place_offset(x, y):
     global PLACE_OFFSET_XY
     PLACE_OFFSET_XY = (float(x), float(y))
+
+
+def place_offset_xy(heading_deg):
+    """Placement correction in pelvis XY for a release hand heading (deg)."""
+    return karis_reach.rotate_xy(PLACE_OFFSET_XY, heading_deg - PLACE_OFFSET_HEADING_DEG)
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -1069,12 +1079,12 @@ class ObjectPlanner:
             if ref is None:
                 return  # no orientation to check against
             hp = hole.pose.position
-            part = (hp.x + PLACE_OFFSET_XY[0], hp.y + PLACE_OFFSET_XY[1],
-                    hp.z + self.release_clearance)
             wanted = karis_reach.place_headings(ref)
             print(f'REACH: checking {hole.object_id} (slot heading {ref:+.1f} deg) '
                   f'with MoveIt IK ...')
-            for h in self.order_by_map(part[:2], wanted):
+            for h in self.order_by_map((hp.x, hp.y), wanted):
+                off = place_offset_xy(h)
+                part = (hp.x + off[0], hp.y + off[1], hp.z + self.release_clearance)
                 if self.reach_ik_ok(self.predicted_wrist(part, h), h,
                                     self.place_checkpoint_height):
                     print(f'REACH: {hole.object_id} can be placed exactly with the '
@@ -1112,8 +1122,8 @@ class ObjectPlanner:
             if ref is None:
                 print(f'  {hole.object_id}: no slot orientation')
                 continue
-            xy = (hole.pose.position.x + PLACE_OFFSET_XY[0],
-                  hole.pose.position.y + PLACE_OFFSET_XY[1])
+            off = place_offset_xy(ref)
+            xy = (hole.pose.position.x + off[0], hole.pose.position.y + off[1])
             wanted = karis_reach.place_headings(ref)
             any_ok = False
             for arm, reach in self.reach_maps.items():
@@ -2085,11 +2095,8 @@ class ObjectPlanner:
             print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
                   f'using the {"remembered" if used else "LIVE"} one.')
 
-        # Fine-tune the object's placement position (pelvis frame)
-        place_offset_x, place_offset_y = PLACE_OFFSET_XY
-        object_target = (object_target[0] + place_offset_x,
-                         object_target[1] + place_offset_y,
-                         object_target[2])
+        # The placement offset turns with the hand: added per heading below.
+        slot_target = object_target
 
         pickup_yaw_deg = quat_to_rpy_deg(self.carry.wrist_quaternion)[2]
 
@@ -2169,6 +2176,11 @@ class ObjectPlanner:
         last_exc = None
         for delta in deltas:
             yaw_try = place_yaw + delta
+            off = place_offset_xy(yaw_try)
+            object_target = (slot_target[0] + off[0], slot_target[1] + off[1], slot_target[2])
+            if delta == 0.0:
+                print(f'PLACE: offset at hand heading {yaw_try:+.1f} deg: '
+                      f'x {off[0]*1000:+.1f} mm, y {off[1]*1000:+.1f} mm (pelvis).')
             rot = math.radians(yaw_try - pickup_yaw_deg)
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
@@ -3710,9 +3722,9 @@ def main():
                              'slot angle, refuse a pick that cannot be placed, and suggest the '
                              'other arm or a tray move (default on).')
     parser.add_argument('--place-offset-x', type=float, default=PLACE_OFFSET_XY[0],
-                        help='Placement correction in pelvis X, forward + (m, within +/-0.03).')
+                        help='Placement correction, forward + (m, within +/-0.03); turns with the hand.')
     parser.add_argument('--place-offset-y', type=float, default=PLACE_OFFSET_XY[1],
-                        help='Placement correction in pelvis Y, left + (m, within +/-0.03).')
+                        help='Placement correction, left + (m, within +/-0.03); turns with the hand.')
     parser.add_argument('--steady-place', action=argparse.BooleanOptionalAction, default=True,
                         help='Place with the slot position read before the pick and the '
                              'calibrated grip offset (default on).')

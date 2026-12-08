@@ -160,6 +160,14 @@ class PlannerContractTests(unittest.TestCase):
         self.assertIn('client.place_yaw_offset_deg = float(args.place_yaw_offset)', src)
         self.assertIn('for h in ordered for d in small]', place)
         self.assertIn('if chosen is None and reach_place:', place)
+        # The placement offset turns with the hand, in the place and the pick check.
+        self.assertIn('off = place_offset_xy(yaw_try)', place)
+        self.assertIn('off = place_offset_xy(h)', check)
+        self.assertNotIn('PLACE_OFFSET_XY', place + check)
+        turned = kr.rotate_xy((0.013, -0.001), 10.0)
+        self.assertAlmostEqual(turned[0], 0.01298, places=4)
+        self.assertAlmostEqual(turned[1], 0.00127, places=4)   # further left
+        self.assertEqual(kr.rotate_xy((0.013, -0.001), 0.0), (0.013, -0.001))
         self.assertIn('self.reach_refusal(', place)
         self.assertNotIn('best_exact', place)
         self.assertIn('if self.place_symmetry_search and not reach_place:', place)

@@ -178,6 +178,13 @@ def steady(reference, live, limit):
     return tuple(live[:2]), False, d
 
 
+def rotate_xy(xy, turn_deg):
+    """(x, y) turned counter-clockwise by turn_deg."""
+    a = math.radians(turn_deg)
+    return (xy[0] * math.cos(a) - xy[1] * math.sin(a),
+            xy[0] * math.sin(a) + xy[1] * math.cos(a))
+
+
 def describe_move(dx, dy, turn):
     parts = []
     if abs(dx) > 1e-9:
