@@ -308,6 +308,8 @@ PLACE_YAW_OFFSET_DEG = {'right': 10.0, 'left': 0.0}
 PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
 # Beyond this yaw the correction stops growing (untested there).
 PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
+# Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
+HAND_RETRY_WAIT_S = 2.5
 
 
 def set_place_offset(x, y):
@@ -3576,6 +3578,12 @@ class ObjectPlanner:
                 print(f'KIT: {label}: {exc}')
             if trial < self.max_step_attempts:
                 print('Retrying this step with a freshly planned trajectory ...')
+                # A hand feedback gap (>200 ms) aborts the step, and the hand bridge
+                # keeps the old 2 s lease; an immediate retry is refused as well.
+                if group.endswith('_hand'):
+                    until = time.monotonic() + HAND_RETRY_WAIT_S
+                    while time.monotonic() < until:
+                        rclpy.spin_once(self.node, timeout_sec=0.1)
         # If the last execution reported failure, see whether it actually arrived.
         if self.near_named_pose(group, pose_name):
             print(f'{label}: final joint feedback matches requested named pose.')
