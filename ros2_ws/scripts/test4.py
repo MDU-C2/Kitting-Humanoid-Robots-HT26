@@ -303,6 +303,11 @@ STEADY_SLOT_MAX_AGE_S = 900.0
 # right hand left the part about 10 deg clockwise of the slot in every placement
 # on 2026-12-08 although the wrist was within 1 deg. Not measured for the left.
 PLACE_YAW_OFFSET_DEG = {'right': 10.0, 'left': 0.0}
+# Sideways pick correction per degree of hand yaw (m/deg). 2026-12-08: the grip
+# was 5 mm too far right at +15 deg and too far left at -24 deg, good at 0 deg.
+PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
+# Beyond this yaw the correction stops growing (untested there).
+PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
 
 
 def set_place_offset(x, y):
@@ -1164,12 +1169,24 @@ class ObjectPlanner:
                   'verify the grasp in RViz.')
         return limited, rpy
 
-    def wrist_offset_xy(self, backoff, yaw_deg):
-        """Rotate the calibrated wrist offset about the object by total hand yaw."""
+    def pick_yaw_correction(self, yaw_deg):
+        """(dx, dy) in the hand frame: yaw-dependent correction of the PICK pose."""
+        yaw = max(-PICK_YAW_CORRECTION_LIMIT_DEG,
+                  min(PICK_YAW_CORRECTION_LIMIT_DEG, karis_reach.norm_deg(yaw_deg)))
+        return -self.backoff_per_deg * yaw, self.side_offset_per_deg * yaw
+
+    def wrist_offset_xy(self, backoff, yaw_deg, pick_correction=True):
+        """Rotate the calibrated wrist offset about the object by total hand yaw.
+
+        pick_correction=False gives the true grip (for placing): the correction
+        only compensates where the pick lands, it does not move the part in the hand.
+        """
         # Dynamic, yaw-dependent terms (zero unless --side-offset-per-deg /
         # --backoff-per-deg are set). yaw < 0 = hand rotated to the right.
-        dx = -(backoff + self.backoff_per_deg * yaw_deg)
-        dy = self.side_offset + self.side_offset_per_deg * yaw_deg
+        dx, dy = -backoff, self.side_offset
+        if pick_correction:
+            cx, cy = self.pick_yaw_correction(yaw_deg)
+            dx, dy = dx + cx, dy + cy
         if not self.rotate_offset_with_yaw:
             return dx, dy
         angle = math.radians(yaw_deg)
@@ -2154,11 +2171,20 @@ class ObjectPlanner:
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
             rotated_offset = (c*dx - sn*dy, sn*dx + c*dy, dz)
+            # Take the pick-only yaw correction back out of the measured grip.
+            cx, cy = self.pick_yaw_correction(pickup_yaw_deg)
+            if self.rotate_offset_with_yaw:
+                a = math.radians(yaw_try)
+                cx, cy = cx*math.cos(a) - cy*math.sin(a), cx*math.sin(a) + cy*math.cos(a)
+            else:
+                cx, cy = c*cx - sn*cy, sn*cx + c*cy
+            rotated_offset = (rotated_offset[0] - cx, rotated_offset[1] - cy, dz)
             if getattr(self, 'steady_place', False) and self.carry.class_name == 'ratblockchamfer':
                 # The calibrated grip, not the wrist measured after the fingers
                 # closed (that varied 6 mm between equal grips on 2026-12-08).
                 grip_xy, used, dist = karis_reach.steady(
-                    self.wrist_offset_xy(self.wrist_backoff, yaw_try), rotated_offset,
+                    self.wrist_offset_xy(self.wrist_backoff, yaw_try,
+                                         pick_correction=False), rotated_offset,
                     STEADY_GRIP_LIMIT_M)
                 rotated_offset = (grip_xy[0], grip_xy[1], dz)
                 print(f'STEADY: calibrated grip is {dist*1000:.1f} mm from the measured one; '
@@ -3612,10 +3638,10 @@ def main():
                              'also limited by --velocity-scaling). Lower it if the controller aborts.')
     parser.add_argument('--place-acceleration-scaling', type=float, default=0.25,
                         help='Acceleration cap for those transfers (default 0.25).')
-    parser.add_argument('--side-offset-per-deg', type=float, default=0.0,
+    parser.add_argument('--side-offset-per-deg', type=float, default=None,
                         help='Extra sideways wrist shift per degree of hand yaw, along the object axis '
                              '(m/deg). Positive: the wrist moves further RIGHT when the hand yaws right '
-                             'and further LEFT when it yaws left. e.g. 0.0005 = 0.5 mm/deg. Default 0.\n')
+                             'and further LEFT when it yaws left. e.g. 0.0005 = 0.5 mm/deg. Pick only. Default: PICK_SIDE_PER_DEG.')
     parser.add_argument('--backoff-per-deg', type=float, default=0.0,
                         help='Extra wrist backoff per degree of hand yaw (m/deg, signed). Default 0.')
     parser.add_argument('--arrival-tolerance', type=float, default=0.05,
@@ -3728,6 +3754,8 @@ def main():
     set_place_offset(args.place_offset_x, args.place_offset_y)
     print(f'PLACE OFFSET: x {args.place_offset_x * 1000:+.0f} mm (forward), '
           f'y {args.place_offset_y * 1000:+.0f} mm (left).')
+    if args.side_offset_per_deg is None:
+        args.side_offset_per_deg = PICK_SIDE_PER_DEG[args.arm]
     if args.place_yaw_offset is None:
         args.place_yaw_offset = PLACE_YAW_OFFSET_DEG[args.arm]
     if not (math.isfinite(args.place_yaw_offset) and abs(args.place_yaw_offset) <= 20.0):
