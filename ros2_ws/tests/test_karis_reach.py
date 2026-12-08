@@ -86,6 +86,13 @@ class ReachMapTests(unittest.TestCase):
         self.assertAlmostEqual(heading, 15.0)
         self.assertIn('counter-clockwise', kr.describe_move(dx, dy, turn))
 
+    def test_steady_prefers_the_reference_only_when_close(self):
+        self.assertEqual(kr.steady(None, (0.41, -0.08, 0.0), 0.01)[:2], ((0.41, -0.08), False))
+        self.assertEqual(kr.steady((0.416, -0.08), (0.41, -0.08, 0.0), 0.01)[:2],
+                         ((0.416, -0.08), True))
+        self.assertEqual(kr.steady((0.44, -0.08), (0.41, -0.08), 0.01)[:2],
+                         ((0.41, -0.08), False))
+
     def test_csv_round_trip(self):
         import tempfile
         import os
@@ -141,6 +148,11 @@ class PlannerContractTests(unittest.TestCase):
         # refusal with advice only after MoveIt finds nothing.
         place = src[src.index('    def plan_place('):]
         place = place[:place.index('\n    def ', 10)]
+        # Steady placement: slots are read before the approach is planned, and the
+        # moved-tray check still compares with the live slot.
+        self.assertLess(prep.index('self.remember_slots()'),
+                        prep.index('self.make_plan(object_id)'))
+        self.assertIn('hole_id, hole_xyz, object_target, target_wrist', place)
         self.assertIn('slot_heading = align_ref_yaw + self.place_yaw_offset_deg', place)
         self.assertIn('karis_reach.place_headings(slot_heading - grip_err)', place)
         # The pick-time check must look at the same (offset) slot heading.

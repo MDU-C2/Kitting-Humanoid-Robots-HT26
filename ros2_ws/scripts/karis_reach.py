@@ -167,6 +167,17 @@ def tray_moves(reach, slot_xy, slot_ref_yaw, tray_xy, max_shift=0.12, max_turn=3
     return [(dx, dy, turn, h) for _, dx, dy, turn, h in found]
 
 
+def steady(reference, live, limit):
+    """KARIS_STEADY_PLACE_V1: (value, used_reference, distance). The reference
+    (x, y) if it exists and is within `limit` m of the live one, else the live one."""
+    if reference is None:
+        return tuple(live[:2]), False, None
+    d = math.hypot(reference[0] - live[0], reference[1] - live[1])
+    if d <= limit:
+        return tuple(reference[:2]), True, d
+    return tuple(live[:2]), False, d
+
+
 def describe_move(dx, dy, turn):
     parts = []
     if abs(dx) > 1e-9:

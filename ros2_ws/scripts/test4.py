@@ -292,8 +292,13 @@ class PlannedPlacement:
 # 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
 # left) -> -0.009 (the next one was still 0.5 cm too far left).
 # With the 10 deg hand turn below: y -0.009 -> -0.002 (landed 7.5 mm too far
-# right; -0.002 was confirmed), x 0.009 -> 0.014 (landed 5 mm too close).
-PLACE_OFFSET_XY = (0.014, -0.002)
+# right; -0.002 was confirmed), x 0.009 (5 mm too close) / 0.014 (5 mm too far).
+# Both runs give the same ideal wrist position; these values reproduce it with
+# KARIS_STEADY_PLACE_V1 (slot read before the pick, calibrated grip offset).
+PLACE_OFFSET_XY = (0.013, -0.001)
+STEADY_SLOT_LIMIT_M = 0.010
+STEADY_GRIP_LIMIT_M = 0.015
+STEADY_SLOT_MAX_AGE_S = 900.0
 # Ratblock placement: extra hand turn (deg, counter-clockwise from above). The
 # right hand left the part about 10 deg clockwise of the slot in every placement
 # on 2026-12-08 although the wrist was within 1 deg. Not measured for the left.
@@ -1021,6 +1026,27 @@ class ObjectPlanner:
                 out.append(o)
         return out
 
+    def remember_slots(self):
+        """KARIS_STEADY_PLACE_V1: average the empty ratblock slots before the
+        pick, while the arm does not cover the tray."""
+        self.slot_memory = {}
+        if not getattr(self, 'steady_place', False):
+            return
+        seen = {}
+        for _ in range(5):
+            for hole in self.empty_ratblock_holes():
+                p = hole.pose.position
+                seen.setdefault(hole.object_id, []).append((p.x, p.y))
+        for hole_id, pts in seen.items():
+            if len(pts) < 3:
+                continue
+            xy = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+            if max(math.dist(p, xy) for p in pts) > 0.005:
+                print(f'STEADY: {hole_id} reading not stable; not remembered.')
+                continue
+            self.slot_memory[hole_id] = (xy, time.monotonic())
+            print(f'STEADY: remembered {hole_id} at ({xy[0]:+.4f}, {xy[1]:+.4f}) pelvis.')
+
     def check_pick_placeable(self, object_id):
         """Refuse a ratblock pick when no empty slot can be placed exactly with
         this arm (never hold a part that cannot be placed). MoveIt IK decides."""
@@ -1740,6 +1766,7 @@ class ObjectPlanner:
         self.load_srdf_states()
         self.service(GetCartesianPath, '/compute_cartesian_path', timeout=5.0)
         self.check_pick_placeable(object_id)
+        self.remember_slots()
         self.make_plan(object_id)
         cls = self.normalized_class(self.plan.object_reference.class_name)
         if cls != 'ratblockchamfer':
@@ -2028,6 +2055,17 @@ class ObjectPlanner:
             current_wrist, hole_xyz, self.carry.wrist_to_object_offset,
             self.release_clearance, self.lift_height)
 
+        # KARIS_STEADY_PLACE_V1: the slot as seen before the pick (the raised arm
+        # covers part of the tray). The moved-tray checks keep using the live one.
+        xy, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
+        if xy is not None and time.monotonic() - when > STEADY_SLOT_MAX_AGE_S:
+            xy = None
+        steady_xy, used, dist = karis_reach.steady(xy, object_target, STEADY_SLOT_LIMIT_M)
+        object_target = (steady_xy[0], steady_xy[1], object_target[2])
+        if dist is not None:
+            print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
+                  f'using the {"remembered" if used else "LIVE"} one.')
+
         # Fine-tune the object's placement position (pelvis frame)
         place_offset_x, place_offset_y = PLACE_OFFSET_XY
         object_target = (object_target[0] + place_offset_x,
@@ -2116,6 +2154,15 @@ class ObjectPlanner:
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
             rotated_offset = (c*dx - sn*dy, sn*dx + c*dy, dz)
+            if getattr(self, 'steady_place', False) and self.carry.class_name == 'ratblockchamfer':
+                # The calibrated grip, not the wrist measured after the fingers
+                # closed (that varied 6 mm between equal grips on 2026-12-08).
+                grip_xy, used, dist = karis_reach.steady(
+                    self.wrist_offset_xy(self.wrist_backoff, yaw_try), rotated_offset,
+                    STEADY_GRIP_LIMIT_M)
+                rotated_offset = (grip_xy[0], grip_xy[1], dz)
+                print(f'STEADY: calibrated grip is {dist*1000:.1f} mm from the measured one; '
+                      f'using the {"calibrated" if used else "MEASURED"} one.')
             target_wrist = tuple(object_target[i] + rotated_offset[i] for i in range(3))
             # Place checkpoint: directly above the release wrist pose.
             above = (target_wrist[0], target_wrist[1],
@@ -3632,6 +3679,9 @@ def main():
                         help='Placement correction in pelvis X, forward + (m, within +/-0.03).')
     parser.add_argument('--place-offset-y', type=float, default=PLACE_OFFSET_XY[1],
                         help='Placement correction in pelvis Y, left + (m, within +/-0.03).')
+    parser.add_argument('--steady-place', action=argparse.BooleanOptionalAction, default=True,
+                        help='Place with the slot position read before the pick and the '
+                             'calibrated grip offset (default on).')
     parser.add_argument('--place-yaw-offset', type=float, default=None,
                         help='Extra hand turn when placing a ratblock (deg, counter-clockwise '
                              'from above +, within +/-20; default right 10, left 0).')
@@ -3830,6 +3880,7 @@ def main():
         client.reach_check = bool(args.reach_check)
         client.place_max_yaw_error = float(args.place_max_yaw_error)
         client.place_yaw_offset_deg = float(args.place_yaw_offset)
+        client.steady_place = bool(args.steady_place)
         client.allow_unplaceable_pick = bool(args.allow_unplaceable_pick)
         client.reach_maps = {}
         if client.reach_check:
