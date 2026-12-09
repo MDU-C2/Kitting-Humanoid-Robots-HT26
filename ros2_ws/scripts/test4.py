@@ -296,7 +296,11 @@ class PlannedPlacement:
 # right; -0.002 was confirmed), x 0.009 (5 mm too close) / 0.014 (5 mm too far).
 # Both runs give the same ideal wrist position; these values reproduce it with
 # KARIS_STEADY_PLACE_V1 (slot read before the pick, calibrated grip offset).
-PLACE_OFFSET_XY = (0.013, -0.001)
+# 2026-12-08/09, offset turning with the hand: y +0.005 landed about right at
+# tray yaw 0, 2 mm too far left at -5 deg, 1 mm too far left at +11.5 deg (no
+# trend with the tray angle) -> +0.004. (-0.001 had been right before a restart
+# of the robot and PCs on 2026-12-08; the cause of that shift is unknown.)
+PLACE_OFFSET_XY = (0.013, 0.004)
 # The offset was tuned with the hand released at this heading and belongs to the
 # grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
 # too far right when the robot stood 8-12 deg differently to the tray.)
