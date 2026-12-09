@@ -514,13 +514,22 @@ class PoseEstimatorNode(Node):
 
     def _annotate(self, bgr, tm, stamp, frame, publish):
         T_base = self._lookup(self.target_frame, frame)[0] if self.target_frame else None
+                # Temporary manually defined pelvis-to-camera transformation
+        # Used only for visualization and comparison
+        T_cal = np.array([
+            [1.0, 0.0, 0.0, 0.10],
+            [0.0, 1.0, 0.0, 0.00],
+            [0.0, 0.0, 1.0, 0.00],
+            [0.0, 0.0, 0.0, 1.00]
+        ], dtype=np.float64)
         averaged = self.annotate_averaged and self.averager is not None
         note = (f"poses: averaged (last {self.avg_n}, published)" if averaged else
                 f"poses: raw (published: averaged over {self.avg_n})" if self.averager is not None
                 else "poses: raw (no averaging)")
         vis = self.tracker.draw(bgr, {"frame": self.n, "t": time.perf_counter() - self.t0,
                                       "mode": tm["mode"], "ms": tm["frame_ms"],
-                                      "T_base": T_base, "base_frame": self.target_frame,
+                                      "T_base": T_base, "base_frame": self.target_frame, "T_cal": T_cal,
+                                        "cal_name": "newcal",
                                       "pose_note": note},
                                 poses=self.avg_poses if averaged else None)
         fps = self._fps()

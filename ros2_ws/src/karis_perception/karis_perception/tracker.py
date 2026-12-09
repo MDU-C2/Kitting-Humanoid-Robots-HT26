@@ -78,6 +78,9 @@ def draw_frame(rgb, tracks, slots, ests, K, fpu, info, tray=None, poses=None):
     panel = np.full((h, 360, 3), 30, np.uint8)
     # info["T_base"]: 4x4 base_frame <- camera from TF (None = no robot model running)
     T_base, base = info.get("T_base"), info.get("base_frame") or "base"
+    # Additional calibration transformation for visualization
+    T_cal = info.get("T_cal")
+    cal_name = info.get("cal_name") or "newcal"
     lines = [(f"frame {info['frame']}  t={info['t']:.2f}s", (255, 255, 255)),
              (f"{info['mode']}  {info['ms']:.0f} ms", (255, 255, 255))]
     if info.get("base_frame"):
@@ -101,6 +104,22 @@ def draw_frame(rgb, tracks, slots, ests, K, fpu, info, tray=None, poses=None):
             tb, rb = pb[:3, 3], vision.rot_to_rpy_deg(pb[:3, :3])
             lines.append((f"  {base[:6]} xyz {tb[0]:+.3f} {tb[1]:+.3f} {tb[2]:+.3f} m", (150, 255, 150)))
             lines.append((f"  {base[:6]} rpy {rb[0]:+.0f} {rb[1]:+.0f} {rb[2]:+.0f} deg", (150, 255, 150)))
+                # Additional calibration comparison
+        if T_cal is not None:
+            pc = T_cal @ P
+
+            tc = pc[:3, 3]
+            rc = vision.rot_to_rpy_deg(pc[:3, :3])
+
+            lines.append((
+                f"  {cal_name[:6]} xyz {tc[0]:+.3f} {tc[1]:+.3f} {tc[2]:+.3f} m",
+                (255, 160, 255)
+            ))
+
+            lines.append((
+                f"  {cal_name[:6]} rpy {rc[0]:+.0f} {rc[1]:+.0f} {rc[2]:+.0f} deg",
+                (255, 160, 255)
+            ))
     y = 20
     for text, col in lines:
         if y > h - 8:
