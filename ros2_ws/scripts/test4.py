@@ -1959,7 +1959,8 @@ class ObjectPlanner:
             print('SHOW: the arm pose set in RViz (palm toward the head camera), '
                   f'after a straight raise of {SHOW_RAISE_M*100:.0f} cm.')
             raise_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
-            raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q)
+            raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q,
+                                                   min_partial=0.04)
             target = dict(SHOW_JOINTS[self.arm])
             msg = self.measured_state()
             now = dict(zip(msg.name, msg.position))
