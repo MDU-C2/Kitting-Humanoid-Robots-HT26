@@ -86,6 +86,13 @@ class ReachMapTests(unittest.TestCase):
         self.assertAlmostEqual(heading, 15.0)
         self.assertIn('counter-clockwise', kr.describe_move(dx, dy, turn))
 
+    def test_steady_prefers_the_reference_only_when_close(self):
+        self.assertEqual(kr.steady(None, (0.41, -0.08, 0.0), 0.01)[:2], ((0.41, -0.08), False))
+        self.assertEqual(kr.steady((0.416, -0.08), (0.41, -0.08, 0.0), 0.01)[:2],
+                         ((0.416, -0.08), True))
+        self.assertEqual(kr.steady((0.44, -0.08), (0.41, -0.08), 0.01)[:2],
+                         ((0.41, -0.08), False))
+
     def test_csv_round_trip(self):
         import tempfile
         import os
@@ -141,9 +148,26 @@ class PlannerContractTests(unittest.TestCase):
         # refusal with advice only after MoveIt finds nothing.
         place = src[src.index('    def plan_place('):]
         place = place[:place.index('\n    def ', 10)]
-        self.assertIn('karis_reach.place_headings(align_ref_yaw - grip_err)', place)
+        # Steady placement: slots are read before the approach is planned, and the
+        # moved-tray check still compares with the live slot.
+        self.assertLess(prep.index('self.remember_slots()'),
+                        prep.index('self.make_plan(object_id)'))
+        self.assertIn('hole_id, hole_xyz, object_target, target_wrist', place)
+        self.assertIn('slot_heading = align_ref_yaw + self.place_yaw_offset_deg', place)
+        self.assertIn('karis_reach.place_headings(slot_heading - grip_err)', place)
+        # The pick-time check must look at the same (offset) slot heading.
+        self.assertIn('return ref + self.place_yaw_offset_deg, tray_xy', src)
+        self.assertIn('client.place_yaw_offset_deg = float(args.place_yaw_offset)', src)
         self.assertIn('for h in ordered for d in small]', place)
         self.assertIn('if chosen is None and reach_place:', place)
+        # The placement offset turns with the hand, in the place and the pick check.
+        self.assertIn('off = place_offset_xy(yaw_try)', place)
+        self.assertIn('off = place_offset_xy(h)', check)
+        self.assertNotIn('PLACE_OFFSET_XY', place + check)
+        turned = kr.rotate_xy((0.013, -0.001), 10.0)
+        self.assertAlmostEqual(turned[0], 0.01298, places=4)
+        self.assertAlmostEqual(turned[1], 0.00127, places=4)   # further left
+        self.assertEqual(kr.rotate_xy((0.013, -0.001), 0.0), (0.013, -0.001))
         self.assertIn('self.reach_refusal(', place)
         self.assertNotIn('best_exact', place)
         self.assertIn('if self.place_symmetry_search and not reach_place:', place)

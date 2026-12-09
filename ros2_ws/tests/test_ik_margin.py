@@ -51,6 +51,17 @@ class IkMarginTests(unittest.TestCase):
             self.assertGreaterEqual(margin, ikm.MIN_MARGIN_RAD - 1e-12)
         self.assertEqual(seeds, ikm.seeds(RIGHT_FAR_IK, self.limits, 30, random.Random(1)))
 
+    def test_search_looks_for_a_shorter_way_than_a_long_first_solution(self):
+        limits = {'a': (-3.0, 3.0), 'b': (-3.0, 3.0)}
+        current = {'a': 0.0, 'b': 0.0}
+        answers = iter([(1, {'a': 2.0, 'b': 0.0}), (1, {'a': 0.9, 'b': 0.1})])
+        code, values, info = ikm.search(lambda seed: next(answers, (-31, None)), current, limits)
+        self.assertEqual((code, values['a'], info['candidates']), (1, 0.9, 2))
+        # A short first solution is kept without extra calls.
+        calls = []
+        ikm.search(lambda seed: calls.append(1) or (1, {'a': 1.0, 'b': 0.0}), current, limits)
+        self.assertEqual(len(calls), 1)
+
     def test_choose_prefers_small_travel_among_comfortable_solutions(self):
         current = dict(RIGHT_FAR_IK, **{ROLL: -1.5})
         hugging = dict(RIGHT_FAR_IK)

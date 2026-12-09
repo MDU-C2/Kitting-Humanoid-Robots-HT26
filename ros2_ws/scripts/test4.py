@@ -288,7 +288,47 @@ class PlannedPlacement:
 
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
 # reach check so it looks at the same spot.
-PLACE_OFFSET_XY = (0.009, 0.009)
+# Correction added to every slot position (x forward, y left), given at the hand
+# heading PLACE_OFFSET_HEADING_DEG.
+# 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
+# left) -> -0.009 (the next one was still 0.5 cm too far left).
+# With the 10 deg hand turn below: y -0.009 -> -0.002 (landed 7.5 mm too far
+# right; -0.002 was confirmed), x 0.009 (5 mm too close) / 0.014 (5 mm too far).
+# Both runs give the same ideal wrist position; these values reproduce it with
+# KARIS_STEADY_PLACE_V1 (slot read before the pick, calibrated grip offset).
+# 2026-12-08/09, offset turning with the hand: y +0.005 landed about right at
+# tray yaw 0, 2 mm too far left at -5 deg, 1 mm too far left at +11.5 deg (no
+# trend with the tray angle) -> +0.004. (-0.001 had been right before a restart
+# of the robot and PCs on 2026-12-08; the cause of that shift is unknown.)
+PLACE_OFFSET_XY = (0.013, 0.004)
+# The offset was tuned with the hand released at this heading and belongs to the
+# grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
+# too far right when the robot stood 8-12 deg differently to the tray.)
+PLACE_OFFSET_HEADING_DEG = 5.8
+STEADY_SLOT_LIMIT_M = 0.010
+STEADY_GRIP_LIMIT_M = 0.015
+STEADY_SLOT_MAX_AGE_S = 900.0
+# Ratblock placement: extra hand turn (deg, counter-clockwise from above). The
+# right hand left the part about 10 deg clockwise of the slot in every placement
+# on 2026-12-08 although the wrist was within 1 deg. Not measured for the left.
+PLACE_YAW_OFFSET_DEG = {'right': 10.0, 'left': 0.0}
+# Sideways pick correction per degree of hand yaw (m/deg). 2026-12-08: the grip
+# was 5 mm too far right at +15 deg and too far left at -24 deg, good at 0 deg.
+PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
+# Beyond this yaw the correction stops growing (untested there).
+PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
+# Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
+HAND_RETRY_WAIT_S = 2.5
+
+
+def set_place_offset(x, y):
+    global PLACE_OFFSET_XY
+    PLACE_OFFSET_XY = (float(x), float(y))
+
+
+def place_offset_xy(heading_deg):
+    """Placement correction in pelvis XY for a release hand heading (deg)."""
+    return karis_reach.rotate_xy(PLACE_OFFSET_XY, heading_deg - PLACE_OFFSET_HEADING_DEG)
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -981,7 +1021,7 @@ class ObjectPlanner:
         return '\n'.join(lines)
 
     def place_reference(self, hole, hole_id):
-        """(ref_yaw, tray_xy) for a hole, as plan_place aligns it."""
+        """(ref_yaw incl. the hand-turn offset, tray_xy), as plan_place aligns it."""
         label, ref, align_id = self.resolve_place_alignment(hole, hole_id)
         if ref is None:
             return None, None
@@ -992,7 +1032,7 @@ class ObjectPlanner:
                 tray_xy = (tray.pose.position.x, tray.pose.position.y)
             except RuntimeError:
                 pass
-        return ref, tray_xy
+        return ref + self.place_yaw_offset_deg, tray_xy
 
     def empty_ratblock_holes(self):
         msg = self.new_objects()
@@ -1006,6 +1046,27 @@ class ObjectPlanner:
             if math.isfinite(age) and 0.0 <= age <= 2.0:
                 out.append(o)
         return out
+
+    def remember_slots(self):
+        """KARIS_STEADY_PLACE_V1: average the empty ratblock slots before the
+        pick, while the arm does not cover the tray."""
+        self.slot_memory = {}
+        if not getattr(self, 'steady_place', False):
+            return
+        seen = {}
+        for _ in range(5):
+            for hole in self.empty_ratblock_holes():
+                p = hole.pose.position
+                seen.setdefault(hole.object_id, []).append((p.x, p.y))
+        for hole_id, pts in seen.items():
+            if len(pts) < 3:
+                continue
+            xy = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+            if max(math.dist(p, xy) for p in pts) > 0.005:
+                print(f'STEADY: {hole_id} reading not stable; not remembered.')
+                continue
+            self.slot_memory[hole_id] = (xy, time.monotonic())
+            print(f'STEADY: remembered {hole_id} at ({xy[0]:+.4f}, {xy[1]:+.4f}) pelvis.')
 
     def check_pick_placeable(self, object_id):
         """Refuse a ratblock pick when no empty slot can be placed exactly with
@@ -1022,12 +1083,12 @@ class ObjectPlanner:
             if ref is None:
                 return  # no orientation to check against
             hp = hole.pose.position
-            part = (hp.x + PLACE_OFFSET_XY[0], hp.y + PLACE_OFFSET_XY[1],
-                    hp.z + self.release_clearance)
             wanted = karis_reach.place_headings(ref)
             print(f'REACH: checking {hole.object_id} (slot heading {ref:+.1f} deg) '
                   f'with MoveIt IK ...')
-            for h in self.order_by_map(part[:2], wanted):
+            for h in self.order_by_map((hp.x, hp.y), wanted):
+                off = place_offset_xy(h)
+                part = (hp.x + off[0], hp.y + off[1], hp.z + self.release_clearance)
                 if self.reach_ik_ok(self.predicted_wrist(part, h), h,
                                     self.place_checkpoint_height):
                     print(f'REACH: {hole.object_id} can be placed exactly with the '
@@ -1065,8 +1126,8 @@ class ObjectPlanner:
             if ref is None:
                 print(f'  {hole.object_id}: no slot orientation')
                 continue
-            xy = (hole.pose.position.x + PLACE_OFFSET_XY[0],
-                  hole.pose.position.y + PLACE_OFFSET_XY[1])
+            off = place_offset_xy(ref)
+            xy = (hole.pose.position.x + off[0], hole.pose.position.y + off[1])
             wanted = karis_reach.place_headings(ref)
             any_ok = False
             for arm, reach in self.reach_maps.items():
@@ -1124,12 +1185,24 @@ class ObjectPlanner:
                   'verify the grasp in RViz.')
         return limited, rpy
 
-    def wrist_offset_xy(self, backoff, yaw_deg):
-        """Rotate the calibrated wrist offset about the object by total hand yaw."""
+    def pick_yaw_correction(self, yaw_deg):
+        """(dx, dy) in the hand frame: yaw-dependent correction of the PICK pose."""
+        yaw = max(-PICK_YAW_CORRECTION_LIMIT_DEG,
+                  min(PICK_YAW_CORRECTION_LIMIT_DEG, karis_reach.norm_deg(yaw_deg)))
+        return -self.backoff_per_deg * yaw, self.side_offset_per_deg * yaw
+
+    def wrist_offset_xy(self, backoff, yaw_deg, pick_correction=True):
+        """Rotate the calibrated wrist offset about the object by total hand yaw.
+
+        pick_correction=False gives the true grip (for placing): the correction
+        only compensates where the pick lands, it does not move the part in the hand.
+        """
         # Dynamic, yaw-dependent terms (zero unless --side-offset-per-deg /
         # --backoff-per-deg are set). yaw < 0 = hand rotated to the right.
-        dx = -(backoff + self.backoff_per_deg * yaw_deg)
-        dy = self.side_offset + self.side_offset_per_deg * yaw_deg
+        dx, dy = -backoff, self.side_offset
+        if pick_correction:
+            cx, cy = self.pick_yaw_correction(yaw_deg)
+            dx, dy = dx + cx, dy + cy
         if not self.rotate_offset_with_yaw:
             return dx, dy
         angle = math.radians(yaw_deg)
@@ -1726,6 +1799,7 @@ class ObjectPlanner:
         self.load_srdf_states()
         self.service(GetCartesianPath, '/compute_cartesian_path', timeout=5.0)
         self.check_pick_placeable(object_id)
+        self.remember_slots()
         self.make_plan(object_id)
         cls = self.normalized_class(self.plan.object_reference.class_name)
         if cls != 'ratblockchamfer':
@@ -2014,11 +2088,19 @@ class ObjectPlanner:
             current_wrist, hole_xyz, self.carry.wrist_to_object_offset,
             self.release_clearance, self.lift_height)
 
-        # Fine-tune the object's placement position (pelvis frame)
-        place_offset_x, place_offset_y = PLACE_OFFSET_XY
-        object_target = (object_target[0] + place_offset_x,
-                         object_target[1] + place_offset_y,
-                         object_target[2])
+        # KARIS_STEADY_PLACE_V1: the slot as seen before the pick (the raised arm
+        # covers part of the tray). The moved-tray checks keep using the live one.
+        xy, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
+        if xy is not None and time.monotonic() - when > STEADY_SLOT_MAX_AGE_S:
+            xy = None
+        steady_xy, used, dist = karis_reach.steady(xy, object_target, STEADY_SLOT_LIMIT_M)
+        object_target = (steady_xy[0], steady_xy[1], object_target[2])
+        if dist is not None:
+            print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
+                  f'using the {"remembered" if used else "LIVE"} one.')
+
+        # The placement offset turns with the hand: added per heading below.
+        slot_target = object_target
 
         pickup_yaw_deg = quat_to_rpy_deg(self.carry.wrist_quaternion)[2]
 
@@ -2062,11 +2144,13 @@ class ObjectPlanner:
         if reach_place:
             grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
                         + 90.0) % 180.0 - 90.0
-            wanted_set = karis_reach.place_headings(align_ref_yaw - grip_err)
+            slot_heading = align_ref_yaw + self.place_yaw_offset_deg
+            wanted_set = karis_reach.place_headings(slot_heading - grip_err)
             ordered = self.order_by_map(object_target[:2], wanted_set)
             place_yaw = ordered[0]
             print(f'REACH: slot needs hand heading {wanted_set[0]:+.1f} or '
-                  f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}); trying '
+                  f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}, '
+                  f'yaw offset {self.place_yaw_offset_deg:+.1f}); trying '
                   f'{ordered[0]:+.1f} first, at most {self.place_max_yaw_error:.0f} deg off.')
 
         # Yaw candidates: the aligned yaw first, then small deviations, used only
@@ -2096,10 +2180,33 @@ class ObjectPlanner:
         last_exc = None
         for delta in deltas:
             yaw_try = place_yaw + delta
+            off = place_offset_xy(yaw_try)
+            object_target = (slot_target[0] + off[0], slot_target[1] + off[1], slot_target[2])
+            if delta == 0.0:
+                print(f'PLACE: offset at hand heading {yaw_try:+.1f} deg: '
+                      f'x {off[0]*1000:+.1f} mm, y {off[1]*1000:+.1f} mm (pelvis).')
             rot = math.radians(yaw_try - pickup_yaw_deg)
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
             rotated_offset = (c*dx - sn*dy, sn*dx + c*dy, dz)
+            # Take the pick-only yaw correction back out of the measured grip.
+            cx, cy = self.pick_yaw_correction(pickup_yaw_deg)
+            if self.rotate_offset_with_yaw:
+                a = math.radians(yaw_try)
+                cx, cy = cx*math.cos(a) - cy*math.sin(a), cx*math.sin(a) + cy*math.cos(a)
+            else:
+                cx, cy = c*cx - sn*cy, sn*cx + c*cy
+            rotated_offset = (rotated_offset[0] - cx, rotated_offset[1] - cy, dz)
+            if getattr(self, 'steady_place', False) and self.carry.class_name == 'ratblockchamfer':
+                # The calibrated grip, not the wrist measured after the fingers
+                # closed (that varied 6 mm between equal grips on 2026-12-08).
+                grip_xy, used, dist = karis_reach.steady(
+                    self.wrist_offset_xy(self.wrist_backoff, yaw_try,
+                                         pick_correction=False), rotated_offset,
+                    STEADY_GRIP_LIMIT_M)
+                rotated_offset = (grip_xy[0], grip_xy[1], dz)
+                print(f'STEADY: calibrated grip is {dist*1000:.1f} mm from the measured one; '
+                      f'using the {"calibrated" if used else "MEASURED"} one.')
             target_wrist = tuple(object_target[i] + rotated_offset[i] for i in range(3))
             # Place checkpoint: directly above the release wrist pose.
             above = (target_wrist[0], target_wrist[1],
@@ -2155,7 +2262,7 @@ class ObjectPlanner:
                     pass
             raise RuntimeError(f'{last_exc}\n' + self.reach_refusal(
                 f'place in {hole_id}', object_target[:2], wanted_set,
-                (align_ref_yaw, tray_xy)))
+                (slot_heading, tray_xy)))
         if chosen is None:
             raise RuntimeError(
                 f'No reachable release pose for yaw {place_yaw:+.1f} deg '
@@ -3487,6 +3594,12 @@ class ObjectPlanner:
                 print(f'KIT: {label}: {exc}')
             if trial < self.max_step_attempts:
                 print('Retrying this step with a freshly planned trajectory ...')
+                # A hand feedback gap (>200 ms) aborts the step, and the hand bridge
+                # keeps the old 2 s lease; an immediate retry is refused as well.
+                if group.endswith('_hand'):
+                    until = time.monotonic() + HAND_RETRY_WAIT_S
+                    while time.monotonic() < until:
+                        rclpy.spin_once(self.node, timeout_sec=0.1)
         # If the last execution reported failure, see whether it actually arrived.
         if self.near_named_pose(group, pose_name):
             print(f'{label}: final joint feedback matches requested named pose.')
@@ -3549,10 +3662,10 @@ def main():
                              'also limited by --velocity-scaling). Lower it if the controller aborts.')
     parser.add_argument('--place-acceleration-scaling', type=float, default=0.25,
                         help='Acceleration cap for those transfers (default 0.25).')
-    parser.add_argument('--side-offset-per-deg', type=float, default=0.0,
+    parser.add_argument('--side-offset-per-deg', type=float, default=None,
                         help='Extra sideways wrist shift per degree of hand yaw, along the object axis '
                              '(m/deg). Positive: the wrist moves further RIGHT when the hand yaws right '
-                             'and further LEFT when it yaws left. e.g. 0.0005 = 0.5 mm/deg. Default 0.\n')
+                             'and further LEFT when it yaws left. e.g. 0.0005 = 0.5 mm/deg. Pick only. Default: PICK_SIDE_PER_DEG.')
     parser.add_argument('--backoff-per-deg', type=float, default=0.0,
                         help='Extra wrist backoff per degree of hand yaw (m/deg, signed). Default 0.')
     parser.add_argument('--arrival-tolerance', type=float, default=0.05,
@@ -3612,6 +3725,16 @@ def main():
                              'grip the ratblock exactly across its width, place it at the exact '
                              'slot angle, refuse a pick that cannot be placed, and suggest the '
                              'other arm or a tray move (default on).')
+    parser.add_argument('--place-offset-x', type=float, default=PLACE_OFFSET_XY[0],
+                        help='Placement correction, forward + (m, within +/-0.03); turns with the hand.')
+    parser.add_argument('--place-offset-y', type=float, default=PLACE_OFFSET_XY[1],
+                        help='Placement correction, left + (m, within +/-0.03); turns with the hand.')
+    parser.add_argument('--steady-place', action=argparse.BooleanOptionalAction, default=True,
+                        help='Place with the slot position read before the pick and the '
+                             'calibrated grip offset (default on).')
+    parser.add_argument('--place-yaw-offset', type=float, default=None,
+                        help='Extra hand turn when placing a ratblock (deg, counter-clockwise '
+                             'from above +, within +/-20; default right 10, left 0).')
     parser.add_argument('--place-max-yaw-error', type=float, default=3.0,
                         help='Largest slot-angle error (deg) a ratblock placement may have when '
                              'the reach check is on (default 3; the chamfer did not take 10).')
@@ -3649,6 +3772,19 @@ def main():
                              '/workspace/karis_goal_logs/<arm>_execution_accuracy.csv; '
                              'one row per successful measured execution with bullseye SVG and 3D HTML')
     args = parser.parse_args()
+    for value in (args.place_offset_x, args.place_offset_y):
+        if not (math.isfinite(value) and abs(value) <= 0.03):
+            parser.error('--place-offset-x/-y must be within +/-0.03 m')
+    set_place_offset(args.place_offset_x, args.place_offset_y)
+    print(f'PLACE OFFSET: x {args.place_offset_x * 1000:+.0f} mm (forward), '
+          f'y {args.place_offset_y * 1000:+.0f} mm (left).')
+    if args.side_offset_per_deg is None:
+        args.side_offset_per_deg = PICK_SIDE_PER_DEG[args.arm]
+    if args.place_yaw_offset is None:
+        args.place_yaw_offset = PLACE_YAW_OFFSET_DEG[args.arm]
+    if not (math.isfinite(args.place_yaw_offset) and abs(args.place_yaw_offset) <= 20.0):
+        parser.error('--place-yaw-offset must be within +/-20 degrees')
+    print(f'PLACE YAW OFFSET: {args.place_yaw_offset:+.1f} deg (counter-clockwise +).')
     if not math.isfinite(args.place_max_yaw_error) or not 0.0 <= args.place_max_yaw_error <= 10.0:
         parser.error('--place-max-yaw-error must be in [0,10] degrees')
     # Read each default from the selected arm, while allowing independent CLI
@@ -3795,6 +3931,8 @@ def main():
                                args.side_offset_per_deg, args.backoff_per_deg)
         client.reach_check = bool(args.reach_check)
         client.place_max_yaw_error = float(args.place_max_yaw_error)
+        client.place_yaw_offset_deg = float(args.place_yaw_offset)
+        client.steady_place = bool(args.steady_place)
         client.allow_unplaceable_pick = bool(args.allow_unplaceable_pick)
         client.reach_maps = {}
         if client.reach_check:
