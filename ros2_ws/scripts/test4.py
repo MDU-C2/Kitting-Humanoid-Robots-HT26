@@ -330,6 +330,7 @@ SHOW_ROLL_DEG = 110.0
 # 0.10) brought the hand close to the table, and with -110 deg put the wrist in
 # front of the chest (no IK). show ROLL X Y Z overrides it.
 SHOW_PART_XYZ = (0.42, -0.13, 0.15)
+SHOW_RAISE_M = 0.10        # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
 INHAND_GATE_M = 0.04       # part detections further than this from where the part
@@ -1953,18 +1954,23 @@ class ObjectPlanner:
         self.placement = None
         start_p, start_q = self.fresh_wrist()
         if roll_deg is None and part_xyz is None and self.arm in SHOW_JOINTS:
-            print('SHOW: the arm pose set in RViz (palm toward the head camera).')
-            traj, _ = self.plan_joint_space_wrist_target(
-                'show/turn', None, None, joint_target=dict(SHOW_JOINTS[self.arm]))
-            jt = traj.joint_trajectory
-            first = dict(zip(jt.joint_names, jt.points[0].positions))
-            last = dict(zip(jt.joint_names, jt.points[-1].positions))
-            travel = max(abs(last[j] - first[j]) for j in self.joints)
-            self.show_plan = {'traj': traj, 'made_at': time.monotonic(), 'roll': 'rviz',
-                              'start_p': start_p, 'start_q': start_q, 'travel': travel}
-            print(f'SHOW PLAN READY: {len(jt.points)} points, largest joint change '
-                  f'{travel:.2f} rad. Type execute_show to move there, measure and come '
-                  'back, or discard.')
+            # 2026-12-09: turning straight from the lift pose swept the hand into
+            # the table -> go straight up first; the turn is planned from there.
+            print('SHOW: the arm pose set in RViz (palm toward the head camera), '
+                  f'after a straight raise of {SHOW_RAISE_M*100:.0f} cm.')
+            raise_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
+            raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q)
+            target = dict(SHOW_JOINTS[self.arm])
+            msg = self.measured_state()
+            now = dict(zip(msg.name, msg.position))
+            travel = max(abs(target[j] - now[j]) for j in self.joints)
+            self.show_plan = {'traj': raise_traj, 'made_at': time.monotonic(),
+                              'roll': 'rviz', 'start_p': start_p, 'start_q': start_q,
+                              'raise_p': raise_p, 'turn_joints': target, 'travel': travel}
+            print(f'SHOW PLAN READY: raise {len(raise_traj.joint_trajectory.points)} points '
+                  f'straight up to z {raise_p[2]:+.3f}; then the turn (largest joint change '
+                  f'about {travel:.2f} rad from here) is planned from the raised pose. '
+                  'Type execute_show to raise, turn, measure and come back, or discard.')
             return
         target_q = karis_inhand.show_orientation(start_q, roll)
         guess_p, _ = self.inhand_guess()
@@ -2042,7 +2048,24 @@ class ObjectPlanner:
         self.validate_trajectory_start(traj, label='show/turn')
         self.check_trajectory_waypoints(traj, label='show/turn')
         self.check_measurement_available()
-        print('SHOW PHYSICAL MOVEMENT AUTHORIZED by execute_show: turn -> measure -> turn back')
+        raised_joints = None
+        if 'raise_p' in plan:
+            print('SHOW PHYSICAL MOVEMENT AUTHORIZED by execute_show: raise -> turn -> '
+                  'measure -> turn back -> lower')
+            if not self.execute_named_trajectory(traj, 'show/raise'):
+                self.carry.status = 'show_unknown'
+                print('SHOW STOPPED: the raise did not finish. Hand stays closed; '
+                      'inspect the robot before any other motion.')
+                return False
+            msg = self.measured_state()
+            raised_joints = {j: float(v) for j, v in zip(msg.name, msg.position)
+                             if j in self.joints}
+            traj, _ = self.plan_joint_space_wrist_target(
+                'show/turn', None, None, joint_target=dict(plan['turn_joints']))
+            self.validate_trajectory_start(traj, label='show/turn')
+            self.check_trajectory_waypoints(traj, label='show/turn')
+        else:
+            print('SHOW PHYSICAL MOVEMENT AUTHORIZED by execute_show: turn -> measure -> turn back')
         if not self.execute_named_trajectory(traj, 'show/turn'):
             self.carry.status = 'show_unknown'
             print('SHOW STOPPED: the turn did not finish. Hand stays closed; '
@@ -2053,14 +2076,25 @@ class ObjectPlanner:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         samples, seen, guess_p, guess_q = self.collect_inhand(SHOW_MEASURE_S)
         self.report_inhand(samples, seen, guess_p, guess_q, plan['roll'])
-        back, _ = self.plan_joint_space_wrist_target('show/back', plan['start_p'],
-                                                     plan['start_q'])
+        if raised_joints is not None:
+            back, _ = self.plan_joint_space_wrist_target('show/back', None, None,
+                                                         joint_target=raised_joints)
+        else:
+            back, _ = self.plan_joint_space_wrist_target('show/back', plan['start_p'],
+                                                         plan['start_q'])
         self.validate_trajectory_start(back, label='show/back')
         self.check_trajectory_waypoints(back, label='show/back')
         if not self.execute_named_trajectory(back, 'show/back'):
             self.carry.status = 'show_unknown'
             print('SHOW STOPPED on the way back. Hand stays closed; inspect the robot.')
             return False
+        if raised_joints is not None:
+            lower, _ = self.plan_cartesian_to('show/lower', plan['start_p'], plan['start_q'])
+            self.validate_trajectory_start(lower, label='show/lower')
+            if not self.execute_named_trajectory(lower, 'show/lower'):
+                self.carry.status = 'show_unknown'
+                print('SHOW STOPPED while lowering. Hand stays closed; inspect the robot.')
+                return False
         back_p, _ = self.fresh_wrist()
         print(f'SHOW COMPLETE: back at the lift pose ({math.dist(back_p, plan["start_p"])*1000:.1f} mm '
               'away). The placement still uses the old grip offset.')
