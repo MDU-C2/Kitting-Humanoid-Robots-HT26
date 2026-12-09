@@ -321,9 +321,10 @@ PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
 # Beyond this yaw the correction stops growing (untested there).
 PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
 # KARIS_INHAND_V1: show the held part to the camera after the lift.
-# Hand turn about the forearm. 2026-12-09: +110 showed the BACK of the hand to
-# the camera (the real palm is opposite to the model's +Y assumption), so -110.
-SHOW_ROLL_DEG = -110.0
+# Hand turn about the forearm for 'show ROLL X Y Z' (plain 'show' uses
+# SHOW_JOINTS). The RViz pose confirmed the palm is wrist +Y, so + turns it up
+# toward the head camera; -110 was hardly reachable.
+SHOW_ROLL_DEG = 110.0
 # Where the held part is shown (pelvis, m), in the head camera's view. Lifting
 # it straight up from the pick spot took it out of the picture; (0.40, -0.06,
 # 0.10) brought the hand close to the table, and with -110 deg put the wrist in
@@ -331,7 +332,17 @@ SHOW_ROLL_DEG = -110.0
 SHOW_PART_XYZ = (0.42, -0.13, 0.15)
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
-INHAND_GATE_M = 0.05       # part detections further than this from the hand are ignored
+INHAND_GATE_M = 0.04       # part detections further than this from where the part
+                           # should be are ignored (the detector also boxes the hand
+                           # itself, ~8 cm closer to the wrist)
+# Show pose set by hand in RViz on 2026-12-09 (palm and part facing the head
+# camera, part mid-picture). Arm joints only: the camera sits on the torso, so
+# the view is the same whatever the waist does.
+SHOW_JOINTS = {'right': {
+    'right_shoulder_pitch_joint': -0.3290, 'right_shoulder_roll_joint': -0.8711,
+    'right_shoulder_yaw_joint': 0.1124, 'right_elbow_joint': 0.0533,
+    'right_wrist_roll_joint': 1.2150, 'right_wrist_pitch_joint': 0.4368,
+    'right_wrist_yaw_joint': 0.5994}}
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
@@ -1941,6 +1952,20 @@ class ObjectPlanner:
         self.show_plan = None
         self.placement = None
         start_p, start_q = self.fresh_wrist()
+        if roll_deg is None and part_xyz is None and self.arm in SHOW_JOINTS:
+            print('SHOW: the arm pose set in RViz (palm toward the head camera).')
+            traj, _ = self.plan_joint_space_wrist_target(
+                'show/turn', None, None, joint_target=dict(SHOW_JOINTS[self.arm]))
+            jt = traj.joint_trajectory
+            first = dict(zip(jt.joint_names, jt.points[0].positions))
+            last = dict(zip(jt.joint_names, jt.points[-1].positions))
+            travel = max(abs(last[j] - first[j]) for j in self.joints)
+            self.show_plan = {'traj': traj, 'made_at': time.monotonic(), 'roll': 'rviz',
+                              'start_p': start_p, 'start_q': start_q, 'travel': travel}
+            print(f'SHOW PLAN READY: {len(jt.points)} points, largest joint change '
+                  f'{travel:.2f} rad. Type execute_show to move there, measure and come '
+                  'back, or discard.')
+            return
         target_q = karis_inhand.show_orientation(start_q, roll)
         guess_p, _ = self.inhand_guess()
         off = karis_inhand.rotate(target_q, guess_p)
@@ -2639,19 +2664,24 @@ class ObjectPlanner:
         raise RuntimeError(f'Fresh {self.arm} wrist TF in pelvis unavailable; '
                            'stopping kitting while hand remains closed.')
 
-    def plan_joint_space_wrist_target(self, label, target_xyz, locked_quat):
-        """Plan collision-aware joint-space travel to an IK-valid wrist pose.
+    def plan_joint_space_wrist_target(self, label, target_xyz, locked_quat,
+                                      joint_target=None):
+        """Plan collision-aware joint-space travel to an IK-valid wrist pose
+        (or straight to joint_target, a {joint: rad} dict, without IK).
 
         Plan-only: preserve the entire MoveGroup response for RViz and the
         trajectory itself for execute_place. Does not command the robot.
         """
-        measured = self.measured_state(timeout=3.0)
-        ik_client = self.service(GetPositionIK, '/compute_ik')
-        code, joint_target = self.compute_ik(
-            ik_client, target_xyz, locked_quat, measured)
-        if code != 1 or joint_target is None:
-            raise RuntimeError(f'{label}: target wrist pose has no collision-'
-                               f'checked IK solution (code={code}); no motion requested.')
+        if joint_target is None:
+            measured = self.measured_state(timeout=3.0)
+            ik_client = self.service(GetPositionIK, '/compute_ik')
+            code, joint_target = self.compute_ik(
+                ik_client, target_xyz, locked_quat, measured)
+            if code != 1 or joint_target is None:
+                raise RuntimeError(f'{label}: target wrist pose has no collision-'
+                                   f'checked IK solution (code={code}); no motion requested.')
+        elif set(joint_target) != set(self.joints):
+            raise RuntimeError(f'{label}: joint target must give exactly {self.joints}')
         action = ActionClient(self.node, MoveGroup, '/move_action')
         if not action.wait_for_server(timeout_sec=8.0):
             raise RuntimeError('/move_action unavailable')
@@ -2681,7 +2711,9 @@ class ObjectPlanner:
         goal.planning_options.planning_scene_diff.is_diff = True
         goal.planning_options.planning_scene_diff.robot_state.is_diff = True
         print(f'{label}: collision-checked IK succeeded; planning joint-space '
-              f'transfer to {tuple(round(v, 4) for v in target_xyz)} pelvis ...')
+              f'transfer to {tuple(round(v, 4) for v in target_xyz)} pelvis ...'
+              if target_xyz is not None else
+              f'{label}: planning joint-space transfer to a fixed joint target ...')
         handle = future_result(self.node, action.send_goal_async(goal),
                                10.0, f'{label}: plan goal')
         if not handle.accepted:
