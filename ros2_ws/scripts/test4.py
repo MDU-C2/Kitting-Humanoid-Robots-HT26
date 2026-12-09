@@ -322,7 +322,9 @@ PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
 PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
 # KARIS_INHAND_V1: show the held part to the camera after the lift.
 SHOW_ROLL_DEG = 110.0      # hand turn about the forearm (+ = palm toward the robot's left)
-SHOW_RAISE_M = 0.05        # raise before turning
+# Where the held part is shown (pelvis, m): in the middle of the head camera's
+# view. Lifting it straight up from the pick spot took it out of the picture.
+SHOW_PART_XYZ = (0.40, -0.06, 0.10)
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
 INHAND_GATE_M = 0.05       # part detections further than this from the hand are ignored
@@ -1061,6 +1063,7 @@ class ObjectPlanner:
         """KARIS_STEADY_PLACE_V1: average the empty ratblock slots before the
         pick, while the arm does not cover the tray."""
         self.slot_memory = {}
+        self.slot_hole_memory = {}
         if not getattr(self, 'steady_place', False):
             return
         seen = {}
@@ -1068,6 +1071,7 @@ class ObjectPlanner:
             for hole in self.empty_ratblock_holes():
                 p = hole.pose.position
                 seen.setdefault(hole.object_id, []).append((p.x, p.y))
+                self.slot_hole_memory[hole.object_id] = copy.deepcopy(hole)
         for hole_id, pts in seen.items():
             if len(pts) < 3:
                 continue
@@ -1933,11 +1937,13 @@ class ObjectPlanner:
         self.show_plan = None
         self.placement = None
         start_p, start_q = self.fresh_wrist()
-        target_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
         target_q = karis_inhand.show_orientation(start_q, roll)
-        print(f'SHOW: hand turned {roll:+.0f} deg about the forearm, raised '
-              f'{SHOW_RAISE_M*100:.0f} cm, at ({target_p[0]:+.3f}, {target_p[1]:+.3f}, '
-              f'{target_p[2]:+.3f}) pelvis.')
+        guess_p, _ = self.inhand_guess()
+        off = karis_inhand.rotate(target_q, guess_p)
+        target_p = tuple(SHOW_PART_XYZ[i] - off[i] for i in range(3))
+        print(f'SHOW: part shown at ({SHOW_PART_XYZ[0]:+.3f}, {SHOW_PART_XYZ[1]:+.3f}, '
+              f'{SHOW_PART_XYZ[2]:+.3f}), hand turned {roll:+.0f} deg about the forearm, '
+              f'wrist at ({target_p[0]:+.3f}, {target_p[1]:+.3f}, {target_p[2]:+.3f}) pelvis.')
         traj, _ = self.plan_joint_space_wrist_target('show/turn', target_p, target_q)
         jt = traj.joint_trajectory
         first = dict(zip(jt.joint_names, jt.points[0].positions))
@@ -1965,7 +1971,7 @@ class ObjectPlanner:
             state = self.wrist_tf_latest()
             if state is None:
                 continue
-            wp, wq = state
+            wp, wq = state[0], state[1]
             expect, _ = karis_inhand.compose(wp, wq, guess_p, (0.0, 0.0, 0.0, 1.0))
             for obj in msg.objects:
                 if not self.is_ratblock(obj) or not bool(getattr(obj, 'has_orientation', False)):
@@ -2113,6 +2119,33 @@ class ObjectPlanner:
         return (self.normalized_class(hole.class_name) == expected or
                 self.normalized_class(hole.object_id).startswith(expected))
 
+    def hole_or_remembered(self, hole_id):
+        """The live matching hole, or - when the arm hides it - the one seen
+        before the pick (KARIS_STEADY_PLACE_V1 memory, at most
+        STEADY_SLOT_MAX_AGE_S old). Returns (hole, xyz, remembered)."""
+        try:
+            hole, xyz = self.find_object(hole_id)
+            if self.hole_matches_carried_object(hole):
+                return hole, xyz, False
+            why = f'mode={hole.mode!r}'
+        except RuntimeError as exc:
+            hole, why = None, str(exc)
+        kept = getattr(self, 'slot_hole_memory', {}).get(hole_id)
+        _, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
+        if (kept is not None and self.hole_matches_carried_object(kept)
+                and time.monotonic() - when <= STEADY_SLOT_MAX_AGE_S):
+            p = kept.pose.position
+            print(f'STEADY: {hole_id} is hidden now ({why}); using the one seen '
+                  f'{time.monotonic() - when:.0f} s ago, before the pick.')
+            return kept, (float(p.x), float(p.y), float(p.z)), True
+        if hole is None:
+            raise RuntimeError(why)
+        raise RuntimeError(f'{hole_id}: detected class={hole.class_name!r} '
+                           f'mode={hole.mode!r}, but the held part requires '
+                           f'a matching {self.carry.class_name}_hole detection, and '
+                           'none was remembered before the pick. Choose the matching '
+                           'tray-hole ID from list.')
+
     def hole_matches_carried_object(self, hole):
         return (self.carry is not None and
                 self.hole_matches_object_class(hole, self.carry.class_name))
@@ -2249,12 +2282,7 @@ class ObjectPlanner:
             raise RuntimeError('No completed lift. Run pick OBJECT_ID and '
                                'execute_pick successfully first.')
         self.placement = None
-        hole, hole_xyz = self.find_object(hole_id)
-        if not self.hole_matches_carried_object(hole):
-            raise RuntimeError(f'{hole_id}: detected class={hole.class_name!r} '
-                               f'mode={hole.mode!r}, but the held part requires '
-                               f'a matching {self.carry.class_name}_hole detection. '
-                               'Choose the matching tray-hole ID from list.')
+        hole, hole_xyz, _ = self.hole_or_remembered(hole_id)
         current_wrist, _ = self.fresh_wrist()
         object_target, _, _ = placement_waypoints(
             current_wrist, hole_xyz, self.carry.wrist_to_object_offset,
@@ -2491,12 +2519,12 @@ class ObjectPlanner:
         if time.monotonic() - place.made_at > self.max_plan_age:
             self.placement = None
             raise RuntimeError('Place preview expired. Re-run place HOLE_ID.')
-        hole, latest_xyz = self.find_object(place.hole_id)
-        if not self.hole_matches_carried_object(hole):
+        try:
+            hole, latest_xyz, remembered = self.hole_or_remembered(place.hole_id)
+        except RuntimeError:
             self.placement = None
-            raise RuntimeError('Destination is no longer the matching centre-mode '
-                               'tray-hole detection; place preview discarded.')
-        shift = math.dist(latest_xyz, place.hole_xyz)
+            raise
+        shift = 0.0 if remembered else math.dist(latest_xyz, place.hole_xyz)
         if shift > 0.02:
             self.placement = None
             raise RuntimeError(f'Hole moved {shift*1000:.1f} mm since review. '
