@@ -239,9 +239,11 @@ def main():
     cache.motion_enabled = args.enable_motion
     cache.default_module = defaults
     subscribers = {}
+    # Callback per hand: sub.Read() without a timeout blocks forever when one hand
+    # is silent, which starved the other hand and kept SIGTERM from being handled.
     for side in ('left', 'right'):
         sub = ChannelSubscriber(state_topic[side], inspire_dds.inspire_hand_state)
-        sub.Init()
+        sub.Init(lambda msg, side=side: cache.update(side, msg), 10)
         subscribers[side] = sub
     if args.enable_motion:
         for side in ('left', 'right'):
@@ -264,10 +266,6 @@ def main():
         print('INSPIRE FTP: ' + ('SUPERVISED MICROSTEP enabled' if args.enable_motion else 'READ-ONLY state only') + f'; interface={args.interface}', flush=True)
         last_health_at = time.monotonic()
         while not terminating.wait(0.005):
-            for side, sub in subscribers.items():
-                msg = sub.Read()
-                if msg is not None:
-                    cache.update(side, msg)
             # If motor publishing was enabled, stop hand control process when arm controller exits.
             now = time.monotonic()
             if args.enable_motion and now - last_health_at >= 0.5:
