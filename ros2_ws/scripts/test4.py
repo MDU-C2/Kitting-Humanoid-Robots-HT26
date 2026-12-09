@@ -321,10 +321,14 @@ PICK_SIDE_PER_DEG = {'right': 0.00033, 'left': 0.0}
 # Beyond this yaw the correction stops growing (untested there).
 PICK_YAW_CORRECTION_LIMIT_DEG = 45.0
 # KARIS_INHAND_V1: show the held part to the camera after the lift.
-SHOW_ROLL_DEG = 110.0      # hand turn about the forearm (+ = palm toward the robot's left)
-# Where the held part is shown (pelvis, m): in the middle of the head camera's
-# view. Lifting it straight up from the pick spot took it out of the picture.
-SHOW_PART_XYZ = (0.40, -0.06, 0.10)
+# Hand turn about the forearm. 2026-12-09: +110 showed the BACK of the hand to
+# the camera (the real palm is opposite to the model's +Y assumption), so -110.
+SHOW_ROLL_DEG = -110.0
+# Where the held part is shown (pelvis, m), in the head camera's view. Lifting
+# it straight up from the pick spot took it out of the picture; (0.40, -0.06,
+# 0.10) brought the hand close to the table, and with -110 deg put the wrist in
+# front of the chest (no IK). show ROLL X Y Z overrides it.
+SHOW_PART_XYZ = (0.42, -0.13, 0.15)
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
 INHAND_GATE_M = 0.05       # part detections further than this from the hand are ignored
@@ -1926,7 +1930,7 @@ class ObjectPlanner:
         return p, karis_inhand.relative((0.0, 0.0, 0.0), self.carry.wrist_quaternion,
                                         (0.0, 0.0, 0.0), part_q)[1]
 
-    def plan_show(self, roll_deg=None):
+    def plan_show(self, roll_deg=None, part_xyz=None):
         """Plan only: lift the held part a little and turn the hand toward the
         camera. execute_show moves there, measures and comes back."""
         if self.carry is None or self.carry.status != 'lifted':
@@ -1940,9 +1944,14 @@ class ObjectPlanner:
         target_q = karis_inhand.show_orientation(start_q, roll)
         guess_p, _ = self.inhand_guess()
         off = karis_inhand.rotate(target_q, guess_p)
-        target_p = tuple(SHOW_PART_XYZ[i] - off[i] for i in range(3))
-        print(f'SHOW: part shown at ({SHOW_PART_XYZ[0]:+.3f}, {SHOW_PART_XYZ[1]:+.3f}, '
-              f'{SHOW_PART_XYZ[2]:+.3f}), hand turned {roll:+.0f} deg about the forearm, '
+        part = SHOW_PART_XYZ if part_xyz is None else tuple(float(v) for v in part_xyz)
+        if not (0.25 <= part[0] <= 0.60 and -0.35 <= part[1] <= 0.10 and
+                0.05 <= part[2] <= 0.30):
+            raise RuntimeError('show: part position outside x 0.25..0.60, '
+                               'y -0.35..0.10, z 0.05..0.30 m')
+        target_p = tuple(part[i] - off[i] for i in range(3))
+        print(f'SHOW: part shown at ({part[0]:+.3f}, {part[1]:+.3f}, '
+              f'{part[2]:+.3f}), hand turned {roll:+.0f} deg about the forearm, '
               f'wrist at ({target_p[0]:+.3f}, {target_p[1]:+.3f}, {target_p[2]:+.3f}) pelvis.')
         traj, _ = self.plan_joint_space_wrist_target('show/turn', target_p, target_q)
         jt = traj.joint_trajectory
@@ -4197,8 +4206,11 @@ def main():
                 elif command == 'execute_place':
                     client.execute_place()
                 elif command == 'show' or command.startswith('show '):
-                    arg = command[4:].strip()
-                    client.plan_show(float(arg) if arg else None)
+                    args_ = [float(v) for v in command[4:].split()]
+                    if len(args_) not in (0, 1, 4):
+                        raise RuntimeError('Usage: show [ROLL_DEG [X Y Z]]')
+                    client.plan_show(args_[0] if args_ else None,
+                                     args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
                 elif command.startswith('kit '):
@@ -4240,7 +4252,7 @@ def main():
                           'execute_pp (one approval for the whole cycle)')
                     print('Manual kit: list -> OBJECT_ID -> execute_pick -> '
                           'list -> place HOLE_ID -> execute_place')
-                    print('After a pick: show [ROLL_DEG] -> execute_show (turn the hand to '
+                    print('After a pick: show [ROLL_DEG [X Y Z]] -> execute_show (turn the hand to '
                           'the camera, measure the part in the hand, turn back)')
                     print('Other: OBJECT_ID / plan OBJECT_ID -> execute (approach only); '
                           'discard; quit')
