@@ -367,7 +367,7 @@ SHOW_JOINTS_FAR = {'right': {
     'right_wrist_roll_joint': 1.5656, 'right_wrist_pitch_joint': 0.2211,
     'right_wrist_yaw_joint': 0.4650}}
 SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR}
-SHOW_POSE = 'near'
+SHOW_POSE = 'far'
 SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
 # The bias above was measured in the near pose; the far pose starts without one.
 INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': (0.0, 0.0)}
