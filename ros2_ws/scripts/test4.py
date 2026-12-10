@@ -2133,6 +2133,7 @@ class ObjectPlanner:
                       'grip_error_deg': grip_err, 'tilt_deg': tilt,
                       'guess_mm': [v*1000 for v in guess_p]}
             self.carry_inhand = s
+            self.carry.inhand_grip_err_deg = grip_err
         record.update({'time_utc': datetime.now(timezone.utc).isoformat(),
                        'object_id': self.carry.object_id,
                        'pickup_part_yaw_deg': self.carry.pickup_part_yaw_raw_deg})
@@ -2408,18 +2409,29 @@ class ObjectPlanner:
         # hand heading is the slot reference (as the yaw above) minus the grip
         # error, or that + 180 (the part is 180-deg symmetric). Refuse instead of
         # placing crooked (2026-12-07: 10 deg off, part stuck 5 mm high).
+        # KARIS_INHAND_V1: a grip angle measured in the show pose replaces the
+        # estimate from before the pick AND the fixed yaw offset (that offset was
+        # the average turn of the part in the fingers, which the measurement sees).
+        inhand_err = getattr(self.carry, 'inhand_grip_err_deg', None)
         reach_place = (self.reach_active() and align_ref_yaw is not None
-                       and self.carry.pickup_part_yaw_raw_deg is not None)
+                       and (self.carry.pickup_part_yaw_raw_deg is not None
+                            or inhand_err is not None))
         if reach_place:
-            grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
-                        + 90.0) % 180.0 - 90.0
-            slot_heading = align_ref_yaw + self.place_yaw_offset_deg
+            if inhand_err is not None:
+                grip_err = inhand_err
+                slot_heading = align_ref_yaw
+                print(f'INHAND: using the measured grip angle {grip_err:+.1f} deg '
+                      '(no fixed yaw offset).')
+            else:
+                grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
+                            + 90.0) % 180.0 - 90.0
+                slot_heading = align_ref_yaw + self.place_yaw_offset_deg
             wanted_set = karis_reach.place_headings(slot_heading - grip_err)
             ordered = self.order_by_map(object_target[:2], wanted_set)
             place_yaw = ordered[0]
             print(f'REACH: slot needs hand heading {wanted_set[0]:+.1f} or '
                   f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}, '
-                  f'yaw offset {self.place_yaw_offset_deg:+.1f}); trying '
+                  f'slot heading {slot_heading:+.1f}); trying '
                   f'{ordered[0]:+.1f} first, at most {self.place_max_yaw_error:.0f} deg off.')
 
         # Yaw candidates: the aligned yaw first, then small deviations, used only
