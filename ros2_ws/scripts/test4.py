@@ -333,7 +333,7 @@ SHOW_PART_XYZ = (0.42, -0.13, 0.15)
 SHOW_RAISE_M = 0.10        # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
-INHAND_GATE_M = 0.04       # part detections further than this from where the part
+INHAND_GATE_M = 0.08       # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
                            # itself, ~8 cm closer to the wrist)
 # Show pose set by hand in RViz on 2026-12-09 (palm and part facing the head
