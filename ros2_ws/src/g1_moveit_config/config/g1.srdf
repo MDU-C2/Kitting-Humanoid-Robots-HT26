@@ -2141,6 +2141,17 @@
     <disable_collisions link1="right_wrist_roll_link" link2="right_wrist_yaw_link" reason="Never"/>
 
   <!-- LEFT ARM - Ready step 1-->
+  <!--  LEFT ARM - clear of the table, before 3_arm_ready after a restart (set in RViz 2026-12-10) -->
+  <group_state name="0_arm_clear" group="left_arm">
+      <joint name="left_shoulder_pitch_joint" value="2.6442"/>
+      <joint name="left_shoulder_roll_joint" value="1.8292"/>
+      <joint name="left_shoulder_yaw_joint" value="-0.0302"/>
+      <joint name="left_elbow_joint" value="0.9862"/>
+      <joint name="left_wrist_roll_joint" value="0.0954"/>
+      <joint name="left_wrist_pitch_joint" value="0.0652"/>
+      <joint name="left_wrist_yaw_joint" value="-0.0329"/>
+  </group_state>
+
   <group_state name="1_arm_ready" group="left_arm">
       <joint name="left_shoulder_pitch_joint" value="-0.291996"/>
       <joint name="left_shoulder_roll_joint" value="0.210695"/>
@@ -2210,6 +2221,17 @@
 
 
   <!--  RIGHT ARM - Ready step 1-->
+  <!--  RIGHT ARM - clear of the table, before 3_arm_ready after a restart (set in RViz 2026-12-10) -->
+  <group_state name="0_arm_clear" group="right_arm">
+      <joint name="right_shoulder_pitch_joint" value="2.6527"/>
+      <joint name="right_shoulder_roll_joint" value="-1.8185"/>
+      <joint name="right_shoulder_yaw_joint" value="0.0461"/>
+      <joint name="right_elbow_joint" value="0.9898"/>
+      <joint name="right_wrist_roll_joint" value="-0.1128"/>
+      <joint name="right_wrist_pitch_joint" value="0.0523"/>
+      <joint name="right_wrist_yaw_joint" value="0.0273"/>
+  </group_state>
+
   <group_state name="1_arm_ready" group="right_arm">
       <joint name="right_shoulder_pitch_joint" value="-0.105473"/>
       <joint name="right_shoulder_roll_joint" value="-0.210898"/>
