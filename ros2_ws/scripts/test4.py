@@ -330,13 +330,15 @@ SHOW_ROLL_DEG = 110.0
 # 0.10) brought the hand close to the table, and with -110 deg put the wrist in
 # front of the chest (no IK). show ROLL X Y Z overrides it.
 SHOW_PART_XYZ = (0.42, -0.13, 0.15)
-SHOW_RAISE_M = 0.10        # straight up from the lift pose before the turn
+SHOW_RETURN = False        # after a measurement, place straight from the show pose
+SHOW_RAISE_M = 0.10       # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
 # Camera bias of the in-hand part position, palm-down hand frame (along the hand,
 # sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
 # sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
 INHAND_BIAS_XY = (-0.0265, -0.0008)
+LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
@@ -1749,6 +1751,15 @@ class ObjectPlanner:
         # Exactly the same trajectory shown in RViz, NOT a replanned trajectory.
         executing_plan = self.plan
         goal.trajectory = self.rebase_arm_trajectory(executing_plan.trajectory, 'approach')
+        if executing_plan.checkpoint_xyz is not None:
+            # The descent is replanned from the live joints, so the checkpoint
+            # needs no precise wrist correction (saves its settle/correct time).
+            try:
+                with open(LOOSE_GOAL_FLAG, 'w') as f:
+                    f.write(str(time.time()))
+                print('Checkpoint: loose goal check (no wrist correction there).')
+            except OSError as exc:
+                print(f'Checkpoint: loose-goal flag not written ({exc}).')
         print('Sending reviewed trajectory to /execute_trajectory ...')
         execution_started_at = time.monotonic()
         handle = future_result(self.node, action.send_goal_async(goal), 10.0, 'execution goal')
@@ -2082,8 +2093,15 @@ class ObjectPlanner:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         samples, seen, guess_p, guess_q = self.collect_inhand(SHOW_MEASURE_S)
         self.report_inhand(samples, seen, guess_p, guess_q, plan['roll'])
+        if not SHOW_RETURN and getattr(self.carry, 'inhand_p', None) is not None:
+            # 2026-12-10: the place transfer starts from here (saves going back).
+            print('SHOW COMPLETE: staying in the show pose; plan the place from here '
+                  '(place HOLE_ID).')
+            return True
+        if not SHOW_RETURN:
+            print('SHOW: no measurement, so going back to the lift pose as before.')
         if raised_joints is not None:
-            back, _ = self.plan_joint_space_wrist_target('show/back', None, None,
+            back, _ =self.plan_joint_space_wrist_target('show/back', None, None,
                                                          joint_target=raised_joints)
         else:
             back, _ = self.plan_joint_space_wrist_target('show/back', plan['start_p'],
