@@ -337,8 +337,10 @@ SHOW_MEASURE_S = 2.5       # measuring time
 # Camera bias of the in-hand part position, palm-down hand frame (along the hand,
 # sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
 # sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
-# 2026-12-10 r8/r9 (same grip): placed 5 mm too far from the robot -> along -0.0315.
-INHAND_BIAS_XY = (-0.0315, -0.0008)
+# 2026-12-10 r8/r9 (same grip): placed 5 mm too far from the robot -> along -0.0315;
+# r10 (tray ~5 cm further right): 10 mm too far -> -0.0415. Seems to depend on
+# where the tray stands (camera calibration), not on the grip.
+INHAND_BIAS_XY = (-0.0415, -0.0008)
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
@@ -4020,9 +4022,10 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.006,
+    parser.add_argument('--release-clearance', type=float, default=0.003,
                         help='Estimated held-object CENTER height above hole center on release '
-                             '(m, default 0.006; 0.01 released ~5 mm too high on 2026-12-10). '
+                             '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
+                             '2026-12-10). '
                              'Not object-bottom clearance.')
     parser.add_argument('--follow-object-yaw', action=argparse.BooleanOptionalAction,
                         default=True,
@@ -4150,8 +4153,8 @@ def main():
         parser.error('--max-step-attempts must be between 1 and 10')
     if not math.isfinite(args.lift_height) or not 0.05 <= args.lift_height <= 0.40:
         parser.error('--lift-height must be in [0.05,0.40] metres')
-    if not math.isfinite(args.release_clearance) or not 0.004 <= args.release_clearance <= 0.15:
-        parser.error('--release-clearance must be in [0.004,0.15] metres')
+    if not math.isfinite(args.release_clearance) or not 0.0 <= args.release_clearance <= 0.15:
+        parser.error('--release-clearance must be in [0.0,0.15] metres')
     if not math.isfinite(args.yaw_period) or not 10.0 <= args.yaw_period <= 360.0:
         parser.error('--yaw-period must be in [10,360] degrees')
     if not math.isfinite(args.yaw_reference):
