@@ -338,9 +338,9 @@ SHOW_MEASURE_S = 2.5       # measuring time
 # sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
 # sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
 # 2026-12-10 r8/r9 (same grip): placed 5 mm too far from the robot -> along -0.0315;
-# r10 (tray ~5 cm further right): 10 mm too far -> -0.0415. Seems to depend on
-# where the tray stands (camera calibration), not on the grip.
-INHAND_BIAS_XY = (-0.0415, -0.0008)
+# r10 (tray ~5 cm further right): 10 mm too far -> tried -0.0415, then r11 was
+# 10 mm too close: r10 was an outlier; with -0.0265 three of four runs were +5 mm.
+INHAND_BIAS_XY = (-0.0315, -0.0008)
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
