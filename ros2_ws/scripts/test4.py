@@ -344,6 +344,8 @@ SHOW_MEASURE_S = 2.5       # measuring time
 # 10 mm too close: r10 was an outlier; with -0.0265 three of four runs were +5 mm.
 INHAND_BIAS_XY = (-0.0315, -0.0008)
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
+# Arm motions that keep the precise wrist feedback; all others are loose.
+STRICT_GOAL_LABELS = ('show/turn', 'approach/descend', 'place/cartesian_lower')
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
@@ -369,8 +371,10 @@ SHOW_JOINTS_FAR = {'right': {
 SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR}
 SHOW_POSE = 'far'
 SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
-# The bias above was measured in the near pose; the far pose starts without one.
-INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': (0.0, 0.0)}
+# The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
+# measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
+# 216 / 60 / 28), so the error does not depend on the view: same bias.
+INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': INHAND_BIAS_XY}
 INHAND_BIAS_XY = INHAND_BIAS_BY_POSE[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
 # 2026-12-10: after a placement (and release) the arm goes back to READY_POSE by
@@ -1141,6 +1145,18 @@ class ObjectPlanner:
                 continue
             self.slot_memory[hole_id] = (xy, time.monotonic())
             print(f'STEADY: remembered {hole_id} at ({xy[0]:+.4f}, {xy[1]:+.4f}) pelvis.')
+        # The tray angle too: in the show pose the hand covers the tray.
+        self.tray_memory = None
+        try:
+            trays = [o for o in self.new_objects().objects
+                     if str(getattr(o, 'mode', '')).lower() == 'slots'
+                     and object_rpy_deg(o) is not None]
+        except RuntimeError:
+            trays = []
+        if len(trays) == 1:
+            yaw = object_rpy_deg(trays[0])[2]
+            self.tray_memory = (trays[0].object_id, yaw, time.monotonic())
+            print(f'STEADY: remembered tray {trays[0].object_id} yaw {yaw:+.1f} deg.')
 
     def check_pick_placeable(self, object_id):
         """Refuse a ratblock pick when no empty slot can be placed exactly with
@@ -1797,6 +1813,9 @@ class ObjectPlanner:
                 print('Checkpoint: loose goal check (no wrist correction there).')
             except OSError as exc:
                 print(f'Checkpoint: loose-goal flag not written ({exc}).')
+        else:
+            # This approach ends at the grasp: keep the precise wrist feedback.
+            self.set_loose_goal(executing_plan.trajectory, 'approach', strict=True)
         print('Sending reviewed trajectory to /execute_trajectory ...')
         execution_started_at = time.monotonic()
         handle = future_result(self.node, action.send_goal_async(goal), 10.0, 'execution goal')
@@ -2131,8 +2150,19 @@ class ObjectPlanner:
         samples, seen, guess_p, guess_q = self.collect_inhand(SHOW_MEASURE_S)
         self.report_inhand(samples, seen, guess_p, guess_q, plan['roll'])
         if not SHOW_RETURN and getattr(self.carry, 'inhand_p', None) is not None:
-            # 2026-12-10: the place transfer starts from here (saves going back).
-            print('SHOW COMPLETE: staying in the show pose; plan the place from here '
+            # 2026-12-10: the place transfer starts from the raised pose (the
+            # transfer straight from the show pose hit the table): back the way
+            # the turn came, no lowering.
+            if raised_joints is not None:
+                up, _ = self.plan_joint_space_wrist_target('show/up', None, None,
+                                                           joint_target=raised_joints)
+                self.validate_trajectory_start(up, label='show/up')
+                self.check_trajectory_waypoints(up, label='show/up')
+                if not self.execute_named_trajectory(up, 'show/up'):
+                    self.carry.status = 'show_unknown'
+                    print('SHOW STOPPED on the way up. Hand stays closed; inspect the robot.')
+                    return False
+            print('SHOW COMPLETE: back at the raised pose; plan the place from here '
                   '(place HOLE_ID).')
             return True
         if not SHOW_RETURN:
@@ -2253,7 +2283,18 @@ class ObjectPlanner:
     def hole_or_remembered(self, hole_id):
         """The live matching hole, or - when the arm hides it - the one seen
         before the pick (KARIS_STEADY_PLACE_V1 memory, at most
-        STEADY_SLOT_MAX_AGE_S old). Returns (hole, xyz, remembered)."""
+        STEADY_SLOT_MAX_AGE_S old). Returns (hole, xyz, remembered).
+        After the in-hand look the hand covers the tray, so the remembered hole
+        is used whenever there is one."""
+        kept = getattr(self, 'slot_hole_memory', {}).get(hole_id)
+        _, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
+        if (self.looked_at_part() and kept is not None
+                and self.hole_matches_carried_object(kept)
+                and time.monotonic() - when <= STEADY_SLOT_MAX_AGE_S):
+            p = kept.pose.position
+            print(f'STEADY: after the look, using {hole_id} as seen '
+                  f'{time.monotonic() - when:.0f} s ago, before the pick.')
+            return kept, (float(p.x), float(p.y), float(p.z)), True
         try:
             hole, xyz = self.find_object(hole_id)
             if self.hole_matches_carried_object(hole):
@@ -2276,6 +2317,10 @@ class ObjectPlanner:
                            f'a matching {self.carry.class_name}_hole detection, and '
                            'none was remembered before the pick. Choose the matching '
                            'tray-hole ID from list.')
+
+    def looked_at_part(self):
+        return (self.carry is not None
+                and getattr(self.carry, 'inhand_p', None) is not None)
 
     def hole_matches_carried_object(self, hole):
         return (self.carry is not None and
@@ -2384,6 +2429,13 @@ class ObjectPlanner:
                                    'wrist with. Choose another object or use '
                                    '--no-align-place-yaw.')
             return align_id, rpy[2], align_id
+        tray = getattr(self, 'tray_memory', None)
+        if (self.looked_at_part() and tray is not None
+                and time.monotonic() - tray[2] <= STEADY_SLOT_MAX_AGE_S):
+            print(f'STEADY: after the look, using the tray angle seen before the pick '
+                  f'({tray[0]} yaw {tray[1]:+.1f} deg).')
+            # No live re-check of the tray angle at execute (it is covered).
+            return f'{tray[0]} (remembered)', tray[1], None
         msg = self.new_objects()
         slots = []
         for o in msg.objects:
@@ -2424,7 +2476,9 @@ class ObjectPlanner:
         xy, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
         if xy is not None and time.monotonic() - when > STEADY_SLOT_MAX_AGE_S:
             xy = None
-        steady_xy, used, dist = karis_reach.steady(xy, object_target, STEADY_SLOT_LIMIT_M)
+        # After the look the hand covers the tray: the remembered slot always wins.
+        limit = math.inf if self.looked_at_part() else STEADY_SLOT_LIMIT_M
+        steady_xy, used, dist = karis_reach.steady(xy, object_target, limit)
         object_target = (steady_xy[0], steady_xy[1], object_target[2])
         if dist is not None:
             print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
@@ -2752,8 +2806,10 @@ class ObjectPlanner:
                  if place.descent_trajectory is None else
                  'joint-space transfer -> Cartesian lower -> hand_home'))
         try:
-            if not self.execute_named_trajectory(place.transfer_trajectory,
-                                                 'place/joint_transfer'):
+            # Precise only when the transfer itself ends at the release pose.
+            if not self.execute_named_trajectory(
+                    place.transfer_trajectory, 'place/joint_transfer',
+                    strict=place.descent_trajectory is None):
                 raise RuntimeError('Joint-space transfer execution reported failure')
             self.start_song()  # above the hole
             # Only the explicitly selected 'staged' strategy lowers separately.
@@ -3967,7 +4023,28 @@ class ObjectPlanner:
         errors = [abs(c - l) for c, l in zip(cur, jt.points[-1].positions)]
         return max(errors) <= self.arrival_tolerance_rad
 
-    def execute_named_trajectory(self, trajectory, label):
+    def set_loose_goal(self, trajectory, label, strict=None):
+        """2026-12-10: wrist feedback (precise settle + correction) only where it
+        matters - the show pose, the grasp and the release. Other arm motions
+        get the action server's one-shot loose goal flag."""
+        names = list(trajectory.joint_trajectory.joint_names)
+        if not names or not all(any(k in n for k in ('shoulder', 'elbow', 'wrist'))
+                                for n in names):
+            return  # not an arm goal (hands go elsewhere)
+        if strict is None:
+            strict = label.startswith(STRICT_GOAL_LABELS)
+        try:
+            if strict:
+                if os.path.exists(LOOSE_GOAL_FLAG):
+                    os.remove(LOOSE_GOAL_FLAG)  # our own stale one-shot flag
+            else:
+                with open(LOOSE_GOAL_FLAG, 'w') as f:
+                    f.write(str(time.time()))
+                print(f'{label}: loose goal (no wrist feedback).')
+        except OSError as exc:
+            print(f'{label}: loose-goal flag not changed ({exc}).')
+
+    def execute_named_trajectory(self, trajectory, label, strict=None):
         """Execute only after MoveIt returned a complete plan; report action result."""
         action = ActionClient(self.node, ExecuteTrajectory, '/execute_trajectory')
         if not action.wait_for_server(timeout_sec=8.0):
@@ -3975,6 +4052,7 @@ class ObjectPlanner:
         goal = ExecuteTrajectory.Goal()
         original_trajectory = trajectory
         goal.trajectory = self.rebase_arm_trajectory(trajectory, label)
+        self.set_loose_goal(trajectory, label, strict)
         handle = future_result(self.node, action.send_goal_async(goal), 10.0,
                                f'{label}: execution goal')
         if not handle.accepted:
