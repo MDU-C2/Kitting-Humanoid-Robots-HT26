@@ -69,6 +69,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from statistics import median, mean
@@ -393,6 +394,7 @@ SONG_DIR = Path(__file__).resolve().parent / 'robot_audio'
 SONG_PYTHON = '/opt/mamba/envs/xr/bin/python'  # has unitree_sdk2py
 SONG_IFACE = os.environ.get('G1_INTERFACE', 'enx50a03000b0dc')
 SONG_VOLUME = 100
+SONG_LEAD_S = 5.0  # start this long before the arm is above the hole
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -2743,6 +2745,10 @@ class ObjectPlanner:
             print(f'SONG: could not start ({exc}).')
 
     def stop_song(self):
+        timer = getattr(self, 'song_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self.song_timer = None
         song = getattr(self, 'song', None)
         if song is None:
             return
@@ -2806,12 +2812,19 @@ class ObjectPlanner:
                  if place.descent_trajectory is None else
                  'joint-space transfer -> Cartesian lower -> hand_home'))
         try:
+            # The song starts SONG_LEAD_S before the arm is above the hole.
+            pts = place.transfer_trajectory.joint_trajectory.points
+            dur = (pts[-1].time_from_start.sec + pts[-1].time_from_start.nanosec * 1e-9
+                   if pts else 0.0)
+            self.song_timer = threading.Timer(max(0.0, dur - SONG_LEAD_S), self.start_song)
+            self.song_timer.daemon = True
+            self.song_timer.start()
             # Precise only when the transfer itself ends at the release pose.
             if not self.execute_named_trajectory(
                     place.transfer_trajectory, 'place/joint_transfer',
                     strict=place.descent_trajectory is None):
                 raise RuntimeError('Joint-space transfer execution reported failure')
-            self.start_song()  # above the hole
+            self.start_song()  # no-op if the timer already started it
             # Only the explicitly selected 'staged' strategy lowers separately.
             if place.descent_trajectory is not None:
                 transfer_wrist, _ = self.fresh_wrist()
