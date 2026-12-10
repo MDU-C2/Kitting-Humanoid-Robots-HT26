@@ -2254,10 +2254,11 @@
       <joint name="right_thumb_1_joint" value="0.0"/>
   </group_state>
 
-  <!-- Right Inspire FTP: Ratblock grip -->
+  <!-- Right Inspire FTP: Ratblock grip (ring and little curled like the middle finger
+       since 2026-12-10: straight they stuck out and got in the way) -->
   <group_state name="grip_ratblock" group="right_hand">
-      <joint name="right_little_1_joint" value="0.0"/>
-      <joint name="right_ring_1_joint" value="0.0"/>
+      <joint name="right_little_1_joint" value="0.6632"/>
+      <joint name="right_ring_1_joint" value="0.6632"/>
       <joint name="right_middle_1_joint" value="0.6632"/>
       <joint name="right_index_1_joint" value="0.6632"/>
       <joint name="right_thumb_2_joint" value="0.5760"/>
@@ -2266,8 +2267,8 @@
 
   <!-- Right Inspire FTP: Ratblock pre-grip -->
   <group_state name="pre_grip_ratblock" group="right_hand">
-      <joint name="right_little_1_joint" value="0.0"/>
-      <joint name="right_ring_1_joint" value="0.0"/>
+      <joint name="right_little_1_joint" value="0.4632"/>
+      <joint name="right_ring_1_joint" value="0.4632"/>
       <joint name="right_middle_1_joint" value="0.4632"/>
       <joint name="right_index_1_joint" value="0.4632"/>
       <joint name="right_thumb_2_joint" value="0.5760"/>
