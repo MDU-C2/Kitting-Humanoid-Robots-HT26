@@ -333,7 +333,12 @@ SHOW_PART_XYZ = (0.42, -0.13, 0.15)
 SHOW_RAISE_M = 0.10        # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
-INHAND_GATE_M = 0.08       # part detections further than this from where the part
+# Camera bias of the in-hand part position, palm-down hand frame (along the hand,
+# sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
+# sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
+INHAND_BIAS_XY = (-0.0265, -0.0008)
+INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
+INHAND_GATE_M = 0.08      # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
                            # itself, ~8 cm closer to the wrist)
 # Show pose set by hand in RViz on 2026-12-09 (palm and part facing the head
@@ -2134,6 +2139,7 @@ class ObjectPlanner:
                       'guess_mm': [v*1000 for v in guess_p]}
             self.carry_inhand = s
             self.carry.inhand_grip_err_deg = grip_err
+            self.carry.inhand_p = tuple(s['p'])
         record.update({'time_utc': datetime.now(timezone.utc).isoformat(),
                        'object_id': self.carry.object_id,
                        'pickup_part_yaw_deg': self.carry.pickup_part_yaw_raw_deg})
@@ -2488,6 +2494,25 @@ class ObjectPlanner:
                 rotated_offset = (grip_xy[0], grip_xy[1], dz)
                 print(f'STEADY: calibrated grip is {dist*1000:.1f} mm from the measured one; '
                       f'using the {"calibrated" if used else "MEASURED"} one.')
+            inhand_p = getattr(self.carry, 'inhand_p', None)
+            if inhand_p is not None:
+                # KARIS_INHAND_V1: part position measured in the show pose, in the
+                # palm-down hand frame (heading 0), minus the camera bias there.
+                h = karis_inhand.rotate(self.wrist_orientation(0.0), inhand_p)
+                hx, hy = h[0] - INHAND_BIAS_XY[0], h[1] - INHAND_BIAS_XY[1]
+                a = math.radians(yaw_try)
+                gx = -(hx*math.cos(a) - hy*math.sin(a))
+                gy = -(hx*math.sin(a) + hy*math.cos(a))
+                calib = self.wrist_offset_xy(self.wrist_backoff, yaw_try, pick_correction=False)
+                diff = math.dist((gx, gy), calib)
+                if diff <= INHAND_MAX_SHIFT_M:
+                    rotated_offset = (gx, gy, dz)
+                    print(f'INHAND: using the measured grip, part at {hx*1000:+.1f} / '
+                          f'{hy*1000:+.1f} mm from the wrist (along / sideways, bias removed); '
+                          f'{diff*1000:.1f} mm from the calibrated grip.')
+                else:
+                    print(f'INHAND: measured grip is {diff*1000:.0f} mm from the calibrated '
+                          f'one (> {INHAND_MAX_SHIFT_M*1000:.0f}); NOT used.')
             target_wrist = tuple(object_target[i] + rotated_offset[i] for i in range(3))
             # Place checkpoint: directly above the release wrist pose.
             above = (target_wrist[0], target_wrist[1],
