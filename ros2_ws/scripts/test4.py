@@ -371,6 +371,15 @@ SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
 INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': (0.0, 0.0)}
 INHAND_BIAS_XY = INHAND_BIAS_BY_POSE[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
+# 2026-12-10: after a placement (and release) the arm goes back to READY_POSE by
+# itself: straight up first so the fingers leave the slot, then joint space.
+AUTO_READY_AFTER_PLACE = True
+READY_POSE = '3_arm_ready'
+READY_RETREAT_M = 0.08
+# 'ready' after a restart passes through this SRDF pose first, so the arm does
+# not sweep through the table on its way from the robot's start pose. Skipped
+# (with a message) while it is not defined in the SRDF.
+READY_VIA_POSE = '0_arm_clear'
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -2760,7 +2769,41 @@ class ObjectPlanner:
         self.carry = None
         print('PLACE COMPLETE: hand_home executed. Physical object release and '
               'seating are not independently measured.')
+        if AUTO_READY_AFTER_PLACE:
+            self.retreat_and_ready()
         return True
+
+    def go_ready(self, via=False):
+        """Arm to READY_POSE (SRDF), optionally through READY_VIA_POSE first."""
+        if self.carry is not None:
+            raise RuntimeError('An object may be held; ready is only for an empty hand.')
+        self.check_arm_execution_allowed()
+        group = f'{self.arm}_arm'
+        states = self.load_srdf_states()
+        if via and not self.near_named_pose(group, READY_POSE):
+            if (group, READY_VIA_POSE) in states:
+                if not self.run_named_step(group, READY_VIA_POSE):
+                    print(f'READY STOPPED at {READY_VIA_POSE}.')
+                    return False
+            else:
+                print(f'READY: {group}/{READY_VIA_POSE} is not in the SRDF; going '
+                      f'straight to {READY_POSE}.')
+        ok = self.run_named_step(group, READY_POSE)
+        print(f'READY {"COMPLETE" if ok else "STOPPED"}: {group}/{READY_POSE}.')
+        return ok
+
+    def retreat_and_ready(self):
+        """After the hand opened in the slot: straight up, then READY_POSE."""
+        try:
+            wrist, quat = self.fresh_wrist()
+            up = (wrist[0], wrist[1], wrist[2] + READY_RETREAT_M)
+            traj, _ = self.plan_cartesian_to('ready/retreat', up, quat, min_partial=0.03)
+            if not self.execute_named_trajectory(traj, 'ready/retreat'):
+                raise RuntimeError('retreat execution reported failure')
+            return self.go_ready()
+        except RuntimeError as exc:
+            print(f'AUTO READY STOPPED: {exc}. Arm stays here; type ready when clear.')
+            return False
 
     def fresh_wrist(self, timeout=3.0):
         """Read a recent model-based wrist pose, not an external object tracker."""
@@ -3668,6 +3711,8 @@ class ObjectPlanner:
         self.placement = None
         print('RELEASE COMPLETE: hand_home executed. Physical release and seating are not '
               'independently measured.')
+        if AUTO_READY_AFTER_PLACE:
+            self.retreat_and_ready()
 
     def retry_lift(self):
         """Re-attempt the lift after a failed one while the part is still gripped."""
@@ -4356,6 +4401,8 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
+                elif command == 'ready':
+                    client.go_ready(via=True)
                 elif command.startswith('kit '):
                     print('The old one-command full kit sequence is disabled. '
                           'Use pick OBJECT_ID, execute_pick, place HOLE_ID, execute_place.')
@@ -4399,6 +4446,8 @@ def main():
                           'the camera, measure the part in the hand, turn back)')
                     print('Other: OBJECT_ID / plan OBJECT_ID -> execute (approach only); '
                           'discard; quit')
+                    print(f'ready: arm to {READY_VIA_POSE} (if defined) then {READY_POSE}; '
+                          'automatic after a placement/release')
                 else:
                     if client.carry is not None:
                         if client.carry.status == 'lifted':
