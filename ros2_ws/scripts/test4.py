@@ -2773,24 +2773,35 @@ class ObjectPlanner:
             self.retreat_and_ready()
         return True
 
-    def go_ready(self, via=False):
-        """Arm to READY_POSE (SRDF), optionally through READY_VIA_POSE first."""
+    def go_ready(self, via=False, both_arms=False):
+        """Arm(s) to READY_POSE (SRDF), optionally through READY_VIA_POSE first.
+        both_arms: the working arm first, then the other one."""
         if self.carry is not None:
             raise RuntimeError('An object may be held; ready is only for an empty hand.')
         self.check_arm_execution_allowed()
-        group = f'{self.arm}_arm'
+        other = 'left' if self.arm == 'right' else 'right'
+        groups = [f'{self.arm}_arm'] + ([f'{other}_arm'] if both_arms else [])
         states = self.load_srdf_states()
-        if via and not self.near_named_pose(group, READY_POSE):
-            if (group, READY_VIA_POSE) in states:
-                if not self.run_named_step(group, READY_VIA_POSE):
-                    print(f'READY STOPPED at {READY_VIA_POSE}.')
-                    return False
-            else:
-                print(f'READY: {group}/{READY_VIA_POSE} is not in the SRDF; going '
-                      f'straight to {READY_POSE}.')
-        ok = self.run_named_step(group, READY_POSE)
-        print(f'READY {"COMPLETE" if ok else "STOPPED"}: {group}/{READY_POSE}.')
-        return ok
+        for group in groups:
+            if (group, READY_POSE) not in states:
+                print(f'READY STOPPED: {group}/{READY_POSE} is not in the SRDF.')
+                return False
+            if self.near_named_pose(group, READY_POSE):
+                print(f'READY: {group} is already at {READY_POSE}.')
+                continue
+            if via:
+                if (group, READY_VIA_POSE) in states:
+                    if not self.run_named_step(group, READY_VIA_POSE):
+                        print(f'READY STOPPED at {group}/{READY_VIA_POSE}.')
+                        return False
+                else:
+                    print(f'READY: {group}/{READY_VIA_POSE} is not in the SRDF; going '
+                          f'straight to {READY_POSE}.')
+            if not self.run_named_step(group, READY_POSE):
+                print(f'READY STOPPED: {group}/{READY_POSE}.')
+                return False
+        print(f'READY COMPLETE: {", ".join(groups)} at {READY_POSE}.')
+        return True
 
     def retreat_and_ready(self):
         """After the hand opened in the slot: straight up, then READY_POSE."""
@@ -4402,7 +4413,7 @@ def main():
                 elif command == 'execute_show':
                     client.execute_show()
                 elif command == 'ready':
-                    client.go_ready(via=True)
+                    client.go_ready(via=True, both_arms=True)
                 elif command.startswith('kit '):
                     print('The old one-command full kit sequence is disabled. '
                           'Use pick OBJECT_ID, execute_pick, place HOLE_ID, execute_place.')
@@ -4446,8 +4457,9 @@ def main():
                           'the camera, measure the part in the hand, turn back)')
                     print('Other: OBJECT_ID / plan OBJECT_ID -> execute (approach only); '
                           'discard; quit')
-                    print(f'ready: arm to {READY_VIA_POSE} (if defined) then {READY_POSE}; '
-                          'automatic after a placement/release')
+                    print(f'ready: both arms to {READY_VIA_POSE} (if defined) then '
+                          f'{READY_POSE}; the working arm goes there by itself after a '
+                          'placement/release')
                 else:
                     if client.carry is not None:
                         if client.carry.status == 'lifted':
