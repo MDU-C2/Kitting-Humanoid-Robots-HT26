@@ -66,6 +66,8 @@ from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
 import os
+import signal
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -380,6 +382,13 @@ READY_RETREAT_M = 0.08
 # not sweep through the table on its way from the robot's start pose. Skipped
 # (with a message) while it is not defined in the SRDF.
 READY_VIA_POSE = '0_arm_clear'
+# 2026-12-10: song looped on the robot speaker from 'above the hole' until the
+# arm is back in READY_POSE (or the placement stops). '' turns it off.
+PLACE_SONG = 'MLG_NOSCOPE.wav'
+SONG_DIR = Path(__file__).resolve().parent / 'robot_audio'
+SONG_PYTHON = '/opt/mamba/envs/xr/bin/python'  # has unitree_sdk2py
+SONG_IFACE = os.environ.get('G1_INTERFACE', 'enx50a03000b0dc')
+SONG_VOLUME = 100
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -2662,7 +2671,42 @@ class ObjectPlanner:
         else:
             print('Type execute_place to authorize placement, or discard to cancel.')
 
+    def start_song(self):
+        """Loop PLACE_SONG on the robot speaker (Unitree voice service over DDS)."""
+        if not PLACE_SONG or getattr(self, 'song', None) is not None:
+            return
+        try:
+            env = dict(os.environ)
+            env.pop('CYCLONEDDS_URI', None)  # the SDK uses its own DDS setup
+            log = open('/tmp/g1_place_song.log', 'w')
+            self.song = subprocess.Popen(
+                [SONG_PYTHON, '-u', str(SONG_DIR / 'robot_audio_loop.py'), SONG_IFACE,
+                 str(SONG_DIR / 'sounds' / PLACE_SONG), str(SONG_VOLUME)],
+                env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            print(f'SONG: {PLACE_SONG} started.')
+        except OSError as exc:
+            self.song = None
+            print(f'SONG: could not start ({exc}).')
+
+    def stop_song(self):
+        song = getattr(self, 'song', None)
+        if song is None:
+            return
+        self.song = None
+        try:
+            song.send_signal(signal.SIGINT)  # the player sends PlayStop itself
+            song.wait(timeout=5.0)
+        except (OSError, subprocess.TimeoutExpired):
+            song.kill()
+        print('SONG: stopped.')
+
     def execute_place(self, approval_command='execute_place'):
+        try:
+            return self._execute_place(approval_command)
+        finally:
+            self.stop_song()
+
+    def _execute_place(self, approval_command='execute_place'):
         """Execute reviewed placement path and release only after verified arrival."""
         place = self.placement
         if place is None or self.carry is None or self.carry.status != 'lifted':
@@ -2711,6 +2755,7 @@ class ObjectPlanner:
             if not self.execute_named_trajectory(place.transfer_trajectory,
                                                  'place/joint_transfer'):
                 raise RuntimeError('Joint-space transfer execution reported failure')
+            self.start_song()  # above the hole
             # Only the explicitly selected 'staged' strategy lowers separately.
             if place.descent_trajectory is not None:
                 transfer_wrist, _ = self.fresh_wrist()
