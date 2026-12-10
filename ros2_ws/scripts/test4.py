@@ -349,11 +349,17 @@ INHAND_GATE_M = 0.08      # part detections further than this from where the par
 # Show pose set by hand in RViz on 2026-12-09 (palm and part facing the head
 # camera, part mid-picture). Arm joints only: the camera sits on the torso, so
 # the view is the same whatever the waist does.
-SHOW_JOINTS = {'right': {
+# 'near' (2026-12-09): hand close to the camera; its measurements needed the
+# INHAND_BIAS_XY above (~26-31 mm along the hand, ~21 mm high), likely depth error
+# at short range. Kept so it can be selected again.
+SHOW_JOINTS_NEAR = {'right': {
     'right_shoulder_pitch_joint': -0.3290, 'right_shoulder_roll_joint': -0.8711,
     'right_shoulder_yaw_joint': 0.1124, 'right_elbow_joint': 0.0533,
     'right_wrist_roll_joint': 1.2150, 'right_wrist_pitch_joint': 0.4368,
     'right_wrist_yaw_joint': 0.5994}}
+SHOW_POSES = {'near': SHOW_JOINTS_NEAR}
+SHOW_POSE = 'near'
+SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
