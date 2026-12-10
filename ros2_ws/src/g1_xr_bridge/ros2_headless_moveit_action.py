@@ -32,6 +32,22 @@ import yaml
 
 ACTION = '/g1_xr_bridge/follow_joint_trajectory'
 SOCKET = '/tmp/g1_xr_headless_moveit.sock'
+# One-shot request from the planner (an approach checkpoint whose next motion is
+# replanned from live joints): accept the goal within a looser wrist band and
+# skip the wrist correction. Only a fresh flag counts; it is removed when read.
+LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'
+LOOSE_POS_M = 0.010
+LOOSE_ROT_RAD = math.radians(3.0)
+
+
+def take_loose_goal_flag(max_age_s=15.0):
+    try:
+        with open(LOOSE_GOAL_FLAG) as f:
+            written = float(f.read().strip() or 0.0)
+        os.remove(LOOSE_GOAL_FLAG)
+    except (OSError, ValueError):
+        return False
+    return 0.0 <= time.time() - written <= max_age_s
 
 
 def request(msg):
@@ -495,6 +511,11 @@ class HeadlessMoveItAction(Node):
             if stage_record is not None:
                 stage_record.set(**fields)
         max_track_error = 0.0
+        loose = take_loose_goal_flag()
+        if loose:
+            self.get_logger().warn(
+                f'LOOSE_GOAL: this goal succeeds within {LOOSE_POS_M*1000:.0f}mm/'
+                f'{math.degrees(LOOSE_ROT_RAD):.0f}deg; no wrist correction')
         try:
             status, baseline, _ = state()
             mark('start', baseline)
@@ -627,8 +648,10 @@ class HeadlessMoveItAction(Node):
                 wrist_description = ''
                 if self.wrist_fk is not None:
                     wrist_errors = self.wrist_fk.errors(final_q, actual)
+                    pos_lim = LOOSE_POS_M if loose else self.wrist_pos_limit
+                    rot_lim = LOOSE_ROT_RAD if loose else self.wrist_rot_limit
                     wrist_ok = all(
-                        linear <= self.wrist_pos_limit and angular <= self.wrist_rot_limit
+                        linear <= pos_lim and angular <= rot_lim
                         for name, (linear, angular) in wrist_errors.items()
                         if name in active_wrists)
                     wrist_description = ' '.join(

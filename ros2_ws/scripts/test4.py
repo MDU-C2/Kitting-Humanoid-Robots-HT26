@@ -66,7 +66,10 @@ from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
 import os
+import signal
+import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from statistics import median, mean
@@ -330,21 +333,68 @@ SHOW_ROLL_DEG = 110.0
 # 0.10) brought the hand close to the table, and with -110 deg put the wrist in
 # front of the chest (no IK). show ROLL X Y Z overrides it.
 SHOW_PART_XYZ = (0.42, -0.13, 0.15)
-SHOW_RAISE_M = 0.10        # straight up from the lift pose before the turn
+SHOW_RETURN = False        # after a measurement, place straight from the show pose
+SHOW_RAISE_M = 0.10       # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
-INHAND_GATE_M = 0.04       # part detections further than this from where the part
+# Camera bias of the in-hand part position, palm-down hand frame (along the hand,
+# sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
+# sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
+# 2026-12-10 r8/r9 (same grip): placed 5 mm too far from the robot -> along -0.0315;
+# r10 (tray ~5 cm further right): 10 mm too far -> tried -0.0415, then r11 was
+# 10 mm too close: r10 was an outlier; with -0.0265 three of four runs were +5 mm.
+INHAND_BIAS_XY = (-0.0315, -0.0008)
+LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
+# Arm motions that keep the precise wrist feedback; all others are loose.
+STRICT_GOAL_LABELS = ('show/turn', 'approach/descend', 'place/cartesian_lower')
+INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
+INHAND_GATE_M = 0.08      # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
                            # itself, ~8 cm closer to the wrist)
 # Show pose set by hand in RViz on 2026-12-09 (palm and part facing the head
 # camera, part mid-picture). Arm joints only: the camera sits on the torso, so
 # the view is the same whatever the waist does.
-SHOW_JOINTS = {'right': {
+# 'near' (2026-12-09): hand close to the camera; its measurements needed the
+# INHAND_BIAS_XY above (~26-31 mm along the hand, ~21 mm high), likely depth error
+# at short range. Kept so it can be selected again.
+SHOW_JOINTS_NEAR = {'right': {
     'right_shoulder_pitch_joint': -0.3290, 'right_shoulder_roll_joint': -0.8711,
     'right_shoulder_yaw_joint': 0.1124, 'right_elbow_joint': 0.0533,
     'right_wrist_roll_joint': 1.2150, 'right_wrist_pitch_joint': 0.4368,
     'right_wrist_yaw_joint': 0.5994}}
+# 'far' (2026-12-10): set in RViz, part ~43 cm from the camera near the image
+# centre (was 39 cm, top right). Needs an RF-DETR model trained on its images.
+SHOW_JOINTS_FAR = {'right': {
+    'right_shoulder_pitch_joint': -0.2171, 'right_shoulder_roll_joint': -0.1636,
+    'right_shoulder_yaw_joint': 0.4059, 'right_elbow_joint': 0.2992,
+    'right_wrist_roll_joint': 1.5656, 'right_wrist_pitch_joint': 0.2211,
+    'right_wrist_yaw_joint': 0.4650}}
+SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR}
+SHOW_POSE = 'far'
+SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
+# The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
+# measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
+# 216 / 60 / 28), so the error does not depend on the view: same bias.
+INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': INHAND_BIAS_XY}
+INHAND_BIAS_XY = INHAND_BIAS_BY_POSE[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
+# 2026-12-10: after a placement (and release) the arm goes back to READY_POSE by
+# itself: straight up first so the fingers leave the slot, then joint space.
+AUTO_READY_AFTER_PLACE = True
+READY_POSE = '3_arm_ready'
+READY_RETREAT_M = 0.08
+# 'ready' after a restart passes through this SRDF pose first, so the arm does
+# not sweep through the table on its way from the robot's start pose. Skipped
+# (with a message) while it is not defined in the SRDF.
+READY_VIA_POSE = '0_arm_clear'
+# 2026-12-10: song looped on the robot speaker from 'above the hole' until the
+# arm is back in READY_POSE (or the placement stops). '' turns it off.
+PLACE_SONG = 'MLG_NOSCOPE.wav'
+SONG_DIR = Path(__file__).resolve().parent / 'robot_audio'
+SONG_PYTHON = '/opt/mamba/envs/xr/bin/python'  # has unitree_sdk2py
+SONG_IFACE = os.environ.get('G1_INTERFACE', 'enx50a03000b0dc')
+SONG_VOLUME = 100
+SONG_LEAD_S = 5.0  # start this long before the arm is above the hole
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -1097,6 +1147,18 @@ class ObjectPlanner:
                 continue
             self.slot_memory[hole_id] = (xy, time.monotonic())
             print(f'STEADY: remembered {hole_id} at ({xy[0]:+.4f}, {xy[1]:+.4f}) pelvis.')
+        # The tray angle too: in the show pose the hand covers the tray.
+        self.tray_memory = None
+        try:
+            trays = [o for o in self.new_objects().objects
+                     if str(getattr(o, 'mode', '')).lower() == 'slots'
+                     and object_rpy_deg(o) is not None]
+        except RuntimeError:
+            trays = []
+        if len(trays) == 1:
+            yaw = object_rpy_deg(trays[0])[2]
+            self.tray_memory = (trays[0].object_id, yaw, time.monotonic())
+            print(f'STEADY: remembered tray {trays[0].object_id} yaw {yaw:+.1f} deg.')
 
     def check_pick_placeable(self, object_id):
         """Refuse a ratblock pick when no empty slot can be placed exactly with
@@ -1744,6 +1806,18 @@ class ObjectPlanner:
         # Exactly the same trajectory shown in RViz, NOT a replanned trajectory.
         executing_plan = self.plan
         goal.trajectory = self.rebase_arm_trajectory(executing_plan.trajectory, 'approach')
+        if executing_plan.checkpoint_xyz is not None:
+            # The descent is replanned from the live joints, so the checkpoint
+            # needs no precise wrist correction (saves its settle/correct time).
+            try:
+                with open(LOOSE_GOAL_FLAG, 'w') as f:
+                    f.write(str(time.time()))
+                print('Checkpoint: loose goal check (no wrist correction there).')
+            except OSError as exc:
+                print(f'Checkpoint: loose-goal flag not written ({exc}).')
+        else:
+            # This approach ends at the grasp: keep the precise wrist feedback.
+            self.set_loose_goal(executing_plan.trajectory, 'approach', strict=True)
         print('Sending reviewed trajectory to /execute_trajectory ...')
         execution_started_at = time.monotonic()
         handle = future_result(self.node, action.send_goal_async(goal), 10.0, 'execution goal')
@@ -2077,8 +2151,26 @@ class ObjectPlanner:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         samples, seen, guess_p, guess_q = self.collect_inhand(SHOW_MEASURE_S)
         self.report_inhand(samples, seen, guess_p, guess_q, plan['roll'])
+        if not SHOW_RETURN and getattr(self.carry, 'inhand_p', None) is not None:
+            # 2026-12-10: the place transfer starts from the raised pose (the
+            # transfer straight from the show pose hit the table): back the way
+            # the turn came, no lowering.
+            if raised_joints is not None:
+                up, _ = self.plan_joint_space_wrist_target('show/up', None, None,
+                                                           joint_target=raised_joints)
+                self.validate_trajectory_start(up, label='show/up')
+                self.check_trajectory_waypoints(up, label='show/up')
+                if not self.execute_named_trajectory(up, 'show/up'):
+                    self.carry.status = 'show_unknown'
+                    print('SHOW STOPPED on the way up. Hand stays closed; inspect the robot.')
+                    return False
+            print('SHOW COMPLETE: back at the raised pose; plan the place from here '
+                  '(place HOLE_ID).')
+            return True
+        if not SHOW_RETURN:
+            print('SHOW: no measurement, so going back to the lift pose as before.')
         if raised_joints is not None:
-            back, _ = self.plan_joint_space_wrist_target('show/back', None, None,
+            back, _ =self.plan_joint_space_wrist_target('show/back', None, None,
                                                          joint_target=raised_joints)
         else:
             back, _ = self.plan_joint_space_wrist_target('show/back', plan['start_p'],
@@ -2133,6 +2225,8 @@ class ObjectPlanner:
                       'grip_error_deg': grip_err, 'tilt_deg': tilt,
                       'guess_mm': [v*1000 for v in guess_p]}
             self.carry_inhand = s
+            self.carry.inhand_grip_err_deg = grip_err
+            self.carry.inhand_p = tuple(s['p'])
         record.update({'time_utc': datetime.now(timezone.utc).isoformat(),
                        'object_id': self.carry.object_id,
                        'pickup_part_yaw_deg': self.carry.pickup_part_yaw_raw_deg})
@@ -2191,7 +2285,18 @@ class ObjectPlanner:
     def hole_or_remembered(self, hole_id):
         """The live matching hole, or - when the arm hides it - the one seen
         before the pick (KARIS_STEADY_PLACE_V1 memory, at most
-        STEADY_SLOT_MAX_AGE_S old). Returns (hole, xyz, remembered)."""
+        STEADY_SLOT_MAX_AGE_S old). Returns (hole, xyz, remembered).
+        After the in-hand look the hand covers the tray, so the remembered hole
+        is used whenever there is one."""
+        kept = getattr(self, 'slot_hole_memory', {}).get(hole_id)
+        _, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
+        if (self.looked_at_part() and kept is not None
+                and self.hole_matches_carried_object(kept)
+                and time.monotonic() - when <= STEADY_SLOT_MAX_AGE_S):
+            p = kept.pose.position
+            print(f'STEADY: after the look, using {hole_id} as seen '
+                  f'{time.monotonic() - when:.0f} s ago, before the pick.')
+            return kept, (float(p.x), float(p.y), float(p.z)), True
         try:
             hole, xyz = self.find_object(hole_id)
             if self.hole_matches_carried_object(hole):
@@ -2214,6 +2319,10 @@ class ObjectPlanner:
                            f'a matching {self.carry.class_name}_hole detection, and '
                            'none was remembered before the pick. Choose the matching '
                            'tray-hole ID from list.')
+
+    def looked_at_part(self):
+        return (self.carry is not None
+                and getattr(self.carry, 'inhand_p', None) is not None)
 
     def hole_matches_carried_object(self, hole):
         return (self.carry is not None and
@@ -2322,6 +2431,13 @@ class ObjectPlanner:
                                    'wrist with. Choose another object or use '
                                    '--no-align-place-yaw.')
             return align_id, rpy[2], align_id
+        tray = getattr(self, 'tray_memory', None)
+        if (self.looked_at_part() and tray is not None
+                and time.monotonic() - tray[2] <= STEADY_SLOT_MAX_AGE_S):
+            print(f'STEADY: after the look, using the tray angle seen before the pick '
+                  f'({tray[0]} yaw {tray[1]:+.1f} deg).')
+            # No live re-check of the tray angle at execute (it is covered).
+            return f'{tray[0]} (remembered)', tray[1], None
         msg = self.new_objects()
         slots = []
         for o in msg.objects:
@@ -2362,7 +2478,9 @@ class ObjectPlanner:
         xy, when = getattr(self, 'slot_memory', {}).get(hole_id, (None, 0.0))
         if xy is not None and time.monotonic() - when > STEADY_SLOT_MAX_AGE_S:
             xy = None
-        steady_xy, used, dist = karis_reach.steady(xy, object_target, STEADY_SLOT_LIMIT_M)
+        # After the look the hand covers the tray: the remembered slot always wins.
+        limit = math.inf if self.looked_at_part() else STEADY_SLOT_LIMIT_M
+        steady_xy, used, dist = karis_reach.steady(xy, object_target, limit)
         object_target = (steady_xy[0], steady_xy[1], object_target[2])
         if dist is not None:
             print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
@@ -2408,18 +2526,29 @@ class ObjectPlanner:
         # hand heading is the slot reference (as the yaw above) minus the grip
         # error, or that + 180 (the part is 180-deg symmetric). Refuse instead of
         # placing crooked (2026-12-07: 10 deg off, part stuck 5 mm high).
+        # KARIS_INHAND_V1: a grip angle measured in the show pose replaces the
+        # estimate from before the pick AND the fixed yaw offset (that offset was
+        # the average turn of the part in the fingers, which the measurement sees).
+        inhand_err = getattr(self.carry, 'inhand_grip_err_deg', None)
         reach_place = (self.reach_active() and align_ref_yaw is not None
-                       and self.carry.pickup_part_yaw_raw_deg is not None)
+                       and (self.carry.pickup_part_yaw_raw_deg is not None
+                            or inhand_err is not None))
         if reach_place:
-            grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
-                        + 90.0) % 180.0 - 90.0
-            slot_heading = align_ref_yaw + self.place_yaw_offset_deg
+            if inhand_err is not None:
+                grip_err = inhand_err
+                slot_heading = align_ref_yaw
+                print(f'INHAND: using the measured grip angle {grip_err:+.1f} deg '
+                      '(no fixed yaw offset).')
+            else:
+                grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
+                            + 90.0) % 180.0 - 90.0
+                slot_heading = align_ref_yaw + self.place_yaw_offset_deg
             wanted_set = karis_reach.place_headings(slot_heading - grip_err)
             ordered = self.order_by_map(object_target[:2], wanted_set)
             place_yaw = ordered[0]
             print(f'REACH: slot needs hand heading {wanted_set[0]:+.1f} or '
                   f'{wanted_set[1]:+.1f} deg (grip error {grip_err:+.1f}, '
-                  f'yaw offset {self.place_yaw_offset_deg:+.1f}); trying '
+                  f'slot heading {slot_heading:+.1f}); trying '
                   f'{ordered[0]:+.1f} first, at most {self.place_max_yaw_error:.0f} deg off.')
 
         # Yaw candidates: the aligned yaw first, then small deviations, used only
@@ -2476,6 +2605,25 @@ class ObjectPlanner:
                 rotated_offset = (grip_xy[0], grip_xy[1], dz)
                 print(f'STEADY: calibrated grip is {dist*1000:.1f} mm from the measured one; '
                       f'using the {"calibrated" if used else "MEASURED"} one.')
+            inhand_p = getattr(self.carry, 'inhand_p', None)
+            if inhand_p is not None:
+                # KARIS_INHAND_V1: part position measured in the show pose, in the
+                # palm-down hand frame (heading 0), minus the camera bias there.
+                h = karis_inhand.rotate(self.wrist_orientation(0.0), inhand_p)
+                hx, hy = h[0] - INHAND_BIAS_XY[0], h[1] - INHAND_BIAS_XY[1]
+                a = math.radians(yaw_try)
+                gx = -(hx*math.cos(a) - hy*math.sin(a))
+                gy = -(hx*math.sin(a) + hy*math.cos(a))
+                calib = self.wrist_offset_xy(self.wrist_backoff, yaw_try, pick_correction=False)
+                diff = math.dist((gx, gy), calib)
+                if diff <= INHAND_MAX_SHIFT_M:
+                    rotated_offset = (gx, gy, dz)
+                    print(f'INHAND: using the measured grip, part at {hx*1000:+.1f} / '
+                          f'{hy*1000:+.1f} mm from the wrist (along / sideways, bias removed); '
+                          f'{diff*1000:.1f} mm from the calibrated grip.')
+                else:
+                    print(f'INHAND: measured grip is {diff*1000:.0f} mm from the calibrated '
+                          f'one (> {INHAND_MAX_SHIFT_M*1000:.0f}); NOT used.')
             target_wrist = tuple(object_target[i] + rotated_offset[i] for i in range(3))
             # Place checkpoint: directly above the release wrist pose.
             above = (target_wrist[0], target_wrist[1],
@@ -2487,7 +2635,7 @@ class ObjectPlanner:
             if delta == 0.0:
                 print(f'PLACE: selected live hole {hole_id} at {hole_xyz} pelvis')
                 print(f'PLACE: estimated OBJECT CENTER at {object_target} '
-                      f'({self.release_clearance*100:.0f} cm above hole center).')
+                      f'({self.release_clearance*1000:.0f} mm above hole center).')
             if abs(delta) > max(self.place_yaw_search_deg, 90.0):
                 print(f'PLACE: symmetry candidate: hand rotated {delta:+.0f} deg '
                       '(rectangular part fits after 180 deg), wrist in front of the slot.')
@@ -2579,7 +2727,46 @@ class ObjectPlanner:
         else:
             print('Type execute_place to authorize placement, or discard to cancel.')
 
+    def start_song(self):
+        """Loop PLACE_SONG on the robot speaker (Unitree voice service over DDS)."""
+        if not PLACE_SONG or getattr(self, 'song', None) is not None:
+            return
+        try:
+            env = dict(os.environ)
+            env.pop('CYCLONEDDS_URI', None)  # the SDK uses its own DDS setup
+            log = open('/tmp/g1_place_song.log', 'w')
+            self.song = subprocess.Popen(
+                [SONG_PYTHON, '-u', str(SONG_DIR / 'robot_audio_loop.py'), SONG_IFACE,
+                 str(SONG_DIR / 'sounds' / PLACE_SONG), str(SONG_VOLUME)],
+                env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            print(f'SONG: {PLACE_SONG} started.')
+        except OSError as exc:
+            self.song = None
+            print(f'SONG: could not start ({exc}).')
+
+    def stop_song(self):
+        timer = getattr(self, 'song_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self.song_timer = None
+        song = getattr(self, 'song', None)
+        if song is None:
+            return
+        self.song = None
+        try:
+            song.send_signal(signal.SIGINT)  # the player sends PlayStop itself
+            song.wait(timeout=5.0)
+        except (OSError, subprocess.TimeoutExpired):
+            song.kill()
+        print('SONG: stopped.')
+
     def execute_place(self, approval_command='execute_place'):
+        try:
+            return self._execute_place(approval_command)
+        finally:
+            self.stop_song()
+
+    def _execute_place(self, approval_command='execute_place'):
         """Execute reviewed placement path and release only after verified arrival."""
         place = self.placement
         if place is None or self.carry is None or self.carry.status != 'lifted':
@@ -2625,9 +2812,19 @@ class ObjectPlanner:
                  if place.descent_trajectory is None else
                  'joint-space transfer -> Cartesian lower -> hand_home'))
         try:
-            if not self.execute_named_trajectory(place.transfer_trajectory,
-                                                 'place/joint_transfer'):
+            # The song starts SONG_LEAD_S before the arm is above the hole.
+            pts = place.transfer_trajectory.joint_trajectory.points
+            dur = (pts[-1].time_from_start.sec + pts[-1].time_from_start.nanosec * 1e-9
+                   if pts else 0.0)
+            self.song_timer = threading.Timer(max(0.0, dur - SONG_LEAD_S), self.start_song)
+            self.song_timer.daemon = True
+            self.song_timer.start()
+            # Precise only when the transfer itself ends at the release pose.
+            if not self.execute_named_trajectory(
+                    place.transfer_trajectory, 'place/joint_transfer',
+                    strict=place.descent_trajectory is None):
                 raise RuntimeError('Joint-space transfer execution reported failure')
+            self.start_song()  # no-op if the timer already started it
             # Only the explicitly selected 'staged' strategy lowers separately.
             if place.descent_trajectory is not None:
                 transfer_wrist, _ = self.fresh_wrist()
@@ -2686,7 +2883,52 @@ class ObjectPlanner:
         self.carry = None
         print('PLACE COMPLETE: hand_home executed. Physical object release and '
               'seating are not independently measured.')
+        if AUTO_READY_AFTER_PLACE:
+            self.retreat_and_ready()
         return True
+
+    def go_ready(self, via=False, both_arms=False):
+        """Arm(s) to READY_POSE (SRDF), optionally through READY_VIA_POSE first.
+        both_arms: the working arm first, then the other one."""
+        if self.carry is not None:
+            raise RuntimeError('An object may be held; ready is only for an empty hand.')
+        self.check_arm_execution_allowed()
+        other = 'left' if self.arm == 'right' else 'right'
+        groups = [f'{self.arm}_arm'] + ([f'{other}_arm'] if both_arms else [])
+        states = self.load_srdf_states()
+        for group in groups:
+            if (group, READY_POSE) not in states:
+                print(f'READY STOPPED: {group}/{READY_POSE} is not in the SRDF.')
+                return False
+            if self.near_named_pose(group, READY_POSE):
+                print(f'READY: {group} is already at {READY_POSE}.')
+                continue
+            if via:
+                if (group, READY_VIA_POSE) in states:
+                    if not self.run_named_step(group, READY_VIA_POSE):
+                        print(f'READY STOPPED at {group}/{READY_VIA_POSE}.')
+                        return False
+                else:
+                    print(f'READY: {group}/{READY_VIA_POSE} is not in the SRDF; going '
+                          f'straight to {READY_POSE}.')
+            if not self.run_named_step(group, READY_POSE):
+                print(f'READY STOPPED: {group}/{READY_POSE}.')
+                return False
+        print(f'READY COMPLETE: {", ".join(groups)} at {READY_POSE}.')
+        return True
+
+    def retreat_and_ready(self):
+        """After the hand opened in the slot: straight up, then READY_POSE."""
+        try:
+            wrist, quat = self.fresh_wrist()
+            up = (wrist[0], wrist[1], wrist[2] + READY_RETREAT_M)
+            traj, _ = self.plan_cartesian_to('ready/retreat', up, quat, min_partial=0.03)
+            if not self.execute_named_trajectory(traj, 'ready/retreat'):
+                raise RuntimeError('retreat execution reported failure')
+            return self.go_ready()
+        except RuntimeError as exc:
+            print(f'AUTO READY STOPPED: {exc}. Arm stays here; type ready when clear.')
+            return False
 
     def fresh_wrist(self, timeout=3.0):
         """Read a recent model-based wrist pose, not an external object tracker."""
@@ -3594,6 +3836,8 @@ class ObjectPlanner:
         self.placement = None
         print('RELEASE COMPLETE: hand_home executed. Physical release and seating are not '
               'independently measured.')
+        if AUTO_READY_AFTER_PLACE:
+            self.retreat_and_ready()
 
     def retry_lift(self):
         """Re-attempt the lift after a failed one while the part is still gripped."""
@@ -3792,7 +4036,28 @@ class ObjectPlanner:
         errors = [abs(c - l) for c, l in zip(cur, jt.points[-1].positions)]
         return max(errors) <= self.arrival_tolerance_rad
 
-    def execute_named_trajectory(self, trajectory, label):
+    def set_loose_goal(self, trajectory, label, strict=None):
+        """2026-12-10: wrist feedback (precise settle + correction) only where it
+        matters - the show pose, the grasp and the release. Other arm motions
+        get the action server's one-shot loose goal flag."""
+        names = list(trajectory.joint_trajectory.joint_names)
+        if not names or not all(any(k in n for k in ('shoulder', 'elbow', 'wrist'))
+                                for n in names):
+            return  # not an arm goal (hands go elsewhere)
+        if strict is None:
+            strict = label.startswith(STRICT_GOAL_LABELS)
+        try:
+            if strict:
+                if os.path.exists(LOOSE_GOAL_FLAG):
+                    os.remove(LOOSE_GOAL_FLAG)  # our own stale one-shot flag
+            else:
+                with open(LOOSE_GOAL_FLAG, 'w') as f:
+                    f.write(str(time.time()))
+                print(f'{label}: loose goal (no wrist feedback).')
+        except OSError as exc:
+            print(f'{label}: loose-goal flag not changed ({exc}).')
+
+    def execute_named_trajectory(self, trajectory, label, strict=None):
         """Execute only after MoveIt returned a complete plan; report action result."""
         action = ActionClient(self.node, ExecuteTrajectory, '/execute_trajectory')
         if not action.wait_for_server(timeout_sec=8.0):
@@ -3800,6 +4065,7 @@ class ObjectPlanner:
         goal = ExecuteTrajectory.Goal()
         original_trajectory = trajectory
         goal.trajectory = self.rebase_arm_trajectory(trajectory, label)
+        self.set_loose_goal(trajectory, label, strict)
         handle = future_result(self.node, action.send_goal_async(goal), 10.0,
                                f'{label}: execution goal')
         if not handle.accepted:
@@ -3964,9 +4230,11 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.01,
+    parser.add_argument('--release-clearance', type=float, default=0.003,
                         help='Estimated held-object CENTER height above hole center on release '
-                             '(m, default 0.01). Not object-bottom clearance.')
+                             '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
+                             '2026-12-10). '
+                             'Not object-bottom clearance.')
     parser.add_argument('--follow-object-yaw', action=argparse.BooleanOptionalAction,
                         default=True,
                         help='Rotate the palm-down wrist about pelvis Z to match detected object yaw, '
@@ -4093,8 +4361,8 @@ def main():
         parser.error('--max-step-attempts must be between 1 and 10')
     if not math.isfinite(args.lift_height) or not 0.05 <= args.lift_height <= 0.40:
         parser.error('--lift-height must be in [0.05,0.40] metres')
-    if not math.isfinite(args.release_clearance) or not 0.01 <= args.release_clearance <= 0.15:
-        parser.error('--release-clearance must be in [0.01,0.15] metres')
+    if not math.isfinite(args.release_clearance) or not 0.0 <= args.release_clearance <= 0.15:
+        parser.error('--release-clearance must be in [0.0,0.15] metres')
     if not math.isfinite(args.yaw_period) or not 10.0 <= args.yaw_period <= 360.0:
         parser.error('--yaw-period must be in [10,360] degrees')
     if not math.isfinite(args.yaw_reference):
@@ -4280,6 +4548,8 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
+                elif command == 'ready':
+                    client.go_ready(via=True, both_arms=True)
                 elif command.startswith('kit '):
                     print('The old one-command full kit sequence is disabled. '
                           'Use pick OBJECT_ID, execute_pick, place HOLE_ID, execute_place.')
@@ -4323,6 +4593,9 @@ def main():
                           'the camera, measure the part in the hand, turn back)')
                     print('Other: OBJECT_ID / plan OBJECT_ID -> execute (approach only); '
                           'discard; quit')
+                    print(f'ready: both arms to {READY_VIA_POSE} (if defined) then '
+                          f'{READY_POSE}; the working arm goes there by itself after a '
+                          'placement/release')
                 else:
                     if client.carry is not None:
                         if client.carry.status == 'lifted':
