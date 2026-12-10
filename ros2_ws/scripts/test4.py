@@ -357,9 +357,19 @@ SHOW_JOINTS_NEAR = {'right': {
     'right_shoulder_yaw_joint': 0.1124, 'right_elbow_joint': 0.0533,
     'right_wrist_roll_joint': 1.2150, 'right_wrist_pitch_joint': 0.4368,
     'right_wrist_yaw_joint': 0.5994}}
-SHOW_POSES = {'near': SHOW_JOINTS_NEAR}
+# 'far' (2026-12-10): set in RViz, part ~43 cm from the camera near the image
+# centre (was 39 cm, top right). Needs an RF-DETR model trained on its images.
+SHOW_JOINTS_FAR = {'right': {
+    'right_shoulder_pitch_joint': -0.2171, 'right_shoulder_roll_joint': -0.1636,
+    'right_shoulder_yaw_joint': 0.4059, 'right_elbow_joint': 0.2992,
+    'right_wrist_roll_joint': 1.5656, 'right_wrist_pitch_joint': 0.2211,
+    'right_wrist_yaw_joint': 0.4650}}
+SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR}
 SHOW_POSE = 'near'
 SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
+# The bias above was measured in the near pose; the far pose starts without one.
+INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': (0.0, 0.0)}
+INHAND_BIAS_XY = INHAND_BIAS_BY_POSE[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
