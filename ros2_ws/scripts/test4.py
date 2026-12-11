@@ -419,9 +419,18 @@ SLOT_MEMORY_FILE = '/tmp/g1_slot_memory.pkl'
 # slot with the fingers ('nudge').
 LAST_PLACE_FILE = '/tmp/g1_last_place.json'
 NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the edge 7-17
-NUDGE_MAX_M = 0.025           # further off than this: not a nudge
-NUDGE_DOWN_M = 0.003          # pushed this far below the release height
-NUDGE_PULL_M = 0.004          # fingers loosened: pull back toward the wrist
+NUDGE_MAX_M = 0.040           # further off than this: not a nudge
+NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the release
+# One push each: (finger curl rad, start (along, left), end (along, left)) of the wrist
+# in mm from the release pose, along = where the fingers point. With the part seated its
+# centre is at 228 / +30 mm in the wrist frame (part 30 x 52 mm); URDF finger positions:
+# curl 0.66: tips at 223 along, 77 down, index +33, little -35 left; curl 0.9: 192..211.
+# The thumb stays open (hand_home): closing it sweeps the part sideways.
+NUDGE_STROKES = {
+    'pull':    (0.6632, (52.0, 0.0), (20.0, 0.0)),
+    'forward': (0.9000, (-32.0, 0.0), (0.0, 0.0)),
+    'left':    (0.6632, (5.0, -85.0), (5.0, -38.0)),
+}
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
@@ -3022,9 +3031,11 @@ class ObjectPlanner:
                     holes.append(xyz)
                 elif self.is_ratblock(o) and math.dist(xyz[:2], old_hole[:2]) <= 0.05:
                     parts.append(xyz)
-        if len(parts) < 3 or len(holes) < 3:
-            raise RuntimeError(f'NUDGE: part seen {len(parts)}, slot seen {len(holes)} of 6 '
-                               'times; not enough.')
+        if len(parts) < 3:
+            raise RuntimeError(f'NUDGE: part seen {len(parts)} of 6 times; not enough.')
+        if len(holes) < 3:
+            print('NUDGE: slot hidden; using its position from the placement.')
+            holes = [tuple(old_hole)]
         part = [sorted(v[i] for v in parts)[len(parts) // 2] for i in range(3)]
         hole = [sorted(v[i] for v in holes)[len(holes) // 2] for i in range(3)]
         if math.dist(hole[:2], old_hole[:2]) > 0.010:
@@ -3032,8 +3043,8 @@ class ObjectPlanner:
         return tuple(part[i] - hole[i] for i in range(3))
 
     def nudge(self):
-        """KARIS_NUDGE_V1: look at the placed part; if it is not down in the slot, take
-        it loosely where it lies, push it to the slot and down, let go, go back."""
+        """KARIS_NUDGE_V1: look at the placed part; if it is not down in the slot,
+        push it there with the curled fingers (one push), go back and look again."""
         if self.carry is not None:
             raise RuntimeError('nudge is only for an empty hand, after a placement.')
         self.check_arm_execution_allowed()
@@ -3059,33 +3070,40 @@ class ObjectPlanner:
         if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
             raise RuntimeError(f'NUDGE: too far off (> {NUDGE_MAX_M*1000:.0f} mm); put it '
                                'back by hand.')
-        grab = (goal[0] + dx, goal[1] + dy, goal[2])
-        above = (grab[0], grab[1], grab[2] + self.place_checkpoint_height)
+        if side < -0.008:
+            stroke = 'left'
+        elif side > 0.012:
+            raise RuntimeError('NUDGE: the part is too far left; no push to the right yet.')
+        else:
+            stroke = 'pull' if along >= -0.001 else 'forward'
+        curl, start, end = NUDGE_STROKES[stroke]
+        print(f'NUDGE: {stroke}.')
+
+        def wrist_at(offset, up=0.0):
+            u, v = offset[0] / 1000.0, offset[1] / 1000.0
+            return (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx, goal[2] + up)
+
+        states = self.load_srdf_states()
+        hand = dict(states[(group, 'hand_home')])
+        for finger in ('little', 'ring', 'middle', 'index'):
+            hand[f'{self.arm}_{finger}_1_joint'] = curl
+        states[(group, 'nudge_' + stroke)] = hand
+        above = wrist_at(start, self.place_checkpoint_height)
         transfer, _ = self.plan_joint_space_wrist_target('nudge/above', above, quat)
         self.check_transfer_height('nudge/above', transfer)
         if not self.execute_named_trajectory(transfer, 'nudge/above'):
             raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
+        if not self.run_named_step(group, 'nudge_' + stroke):
+            raise RuntimeError('NUDGE: the fingers did not curl; type ready when clear.')
 
         def straight(label, xyz):
             traj, _ = self.plan_cartesian_to(label, xyz, quat)
             if not self.execute_named_trajectory(traj, label):
-                raise RuntimeError(f'{label} failed; hand as it is now. Type ready when clear '
-                                   '(opens the hand).')
+                raise RuntimeError(f'{label} failed. Type ready when clear.')
 
-        straight('nudge/descend', grab)
-        for pose in ('pre_grip_ratblock', 'grip_ratblock'):
-            if not self.run_named_step(group, pose):
-                raise RuntimeError(f'NUDGE: {pose} failed; inspect the hand.')
-        down = goal[2] - NUDGE_DOWN_M
-        print('NUDGE: pushing the part over the slot and down.')
-        straight('nudge/push', (goal[0], goal[1], down))
-        if not self.run_named_step(group, 'pre_grip_ratblock'):
-            raise RuntimeError('NUDGE: the fingers did not loosen; inspect the hand.')
-        # The opening fingers drag the part away from the wrist: pull it back.
-        straight('nudge/push', (goal[0] - NUDGE_PULL_M * fx,
-                                goal[1] - NUDGE_PULL_M * fy, down))
-        if not self.run_named_step(group, 'hand_home'):
-            raise RuntimeError('NUDGE: the hand did not open; inspect the hand.')
+        straight('nudge/descend', wrist_at(start))
+        straight('nudge/push', wrist_at(end))
+        straight('nudge/up', wrist_at(end, NUDGE_UP_M))
         print('NUDGE COMPLETE.')
         if not self.retreat_and_ready():
             return False
