@@ -341,6 +341,9 @@ SHOW_ROLL_DEG = 110.0
 # front of the chest (no IK). show ROLL X Y Z overrides it.
 SHOW_PART_XYZ = (0.42, -0.13, 0.15)
 SHOW_RETURN = False        # after a measurement, place straight from the show pose
+# After the look: straight up this much, then turn directly to above the hole.
+SHOW_LIFT_M = 0.13
+SHOW_LIFT_MIN_M = 0.10     # less than this reachable -> back to the raised pose instead
 SHOW_RAISE_M = 0.10       # straight up from the lift pose before the turn
 SHOW_SETTLE_S = 1.0        # wait before measuring
 SHOW_MEASURE_S = 2.5       # measuring time
@@ -2182,15 +2185,23 @@ class ObjectPlanner:
             # transfer straight from the show pose hit the table): back the way
             # the turn came, no lowering.
             if raised_joints is not None:
-                up, _ = self.plan_joint_space_wrist_target('show/up', None, None,
-                                                           joint_target=raised_joints)
+                wrist, quat = self.fresh_wrist()
+                try:
+                    up, _ = self.plan_cartesian_to(
+                        'show/lift', (wrist[0], wrist[1], wrist[2] + SHOW_LIFT_M), quat,
+                        min_partial=SHOW_LIFT_MIN_M)
+                except RuntimeError as exc:
+                    print(f'SHOW: cannot lift straight up ({exc}); back to the raised '
+                          'pose instead.')
+                    up, _ = self.plan_joint_space_wrist_target(
+                        'show/up', None, None, joint_target=raised_joints)
                 self.validate_trajectory_start(up, label='show/up')
                 self.check_trajectory_waypoints(up, label='show/up')
                 if not self.execute_named_trajectory(up, 'show/up'):
                     self.carry.status = 'show_unknown'
                     print('SHOW STOPPED on the way up. Hand stays closed; inspect the robot.')
                     return False
-            print('SHOW COMPLETE: back at the raised pose; plan the place from here '
+            print('SHOW COMPLETE: arm lifted; plan the place from here '
                   '(place HOLE_ID).')
             return True
         if not SHOW_RETURN:
@@ -2691,6 +2702,7 @@ class ObjectPlanner:
                 else:
                     transfer, start_state = self.plan_joint_space_wrist_target(
                         'place/above_hole', above, place_quat)
+                    self.check_transfer_height('place/above_hole', transfer)
                     predicted = dict(zip(transfer.joint_trajectory.joint_names,
                                          transfer.joint_trajectory.points[-1].positions))
                     descent, lower_mode = self.plan_place_lowering(
@@ -3169,7 +3181,7 @@ class ObjectPlanner:
     PLACE_JOINT_LOWER_MAX_TRAVEL = 0.80
     PLACE_JOINT_LOWER_LATERAL_M = 0.003
     PLACE_JOINT_LOWER_ROT_DEG = 2.0
-    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.20
+    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.30
 
     def plan_place_lowering(self, label, joints, target_xyz, locked_quat, mode=None,
                             reviewed=None):
@@ -3285,7 +3297,7 @@ class ObjectPlanner:
 
     def _min_jerk_trajectory(self, start, goal, travel):
         """Minimum-jerk joint interpolation; peak joint speed limited."""
-        duration = max(3.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
+        duration = max(2.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
         n = max(20, int(math.ceil(travel / 0.01)))
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
@@ -3304,6 +3316,37 @@ class ObjectPlanner:
             pt.time_from_start.nanosec = t_ns % 1_000_000_000
             jt.points.append(pt)
         return trajectory, duration
+
+    def check_transfer_height(self, label, trajectory):
+        """The table is not in the MoveIt scene: refuse a transfer that dips. Neither
+        the wrist nor the fingertips (0.20 m along wrist x) may go lower than at the
+        ends of the path (minus 2 cm)."""
+        jt = trajectory.joint_trajectory
+        client = self.service(GetPositionFK, '/compute_fk', timeout=5.0)
+        n = len(jt.points)
+        heights = []
+        for i in sorted({round(k * (n - 1) / 24) for k in range(25)}):
+            req = GetPositionFK.Request()
+            req.header.frame_id = 'pelvis'
+            req.fk_link_names = [f'{self.arm}_wrist_yaw_link']
+            req.robot_state.is_diff = True
+            req.robot_state.joint_state.name = list(jt.joint_names)
+            req.robot_state.joint_state.position = list(jt.points[i].positions)
+            ans = future_result(self.node, client.call_async(req), 5.0, f'{label}: FK {i}')
+            if int(ans.error_code.val) != 1 or not ans.pose_stamped:
+                raise RuntimeError(f'{label}: FK failed; cannot check the height')
+            o = ans.pose_stamped[0].pose
+            q = o.orientation
+            tip = o.position.z + 0.20 * 2.0 * (q.x * q.z - q.y * q.w)
+            heights.append((o.position.z, tip))
+        for k, what in ((0, 'wrist'), (1, 'fingertips')):
+            lowest = min(h[k] for h in heights)
+            limit = min(heights[0][k], heights[-1][k]) - 0.02
+            print(f'{label}: {what} lowest {lowest*1000:.0f} mm (start '
+                  f'{heights[0][k]*1000:.0f}, end {heights[-1][k]*1000:.0f}).')
+            if lowest < limit:
+                raise RuntimeError(f'{label}: {what} would dip to {lowest*1000:.0f} mm on the '
+                                   'way (table risk); not used.')
 
     def check_joint_lowering_path(self, label, trajectory, target_xyz, locked_quat):
         """FK every waypoint: on the line from the start to the release pose
@@ -4247,21 +4290,21 @@ def main():
                         help='MoveIt planning velocity scaling (0 < value <= 1; default 1.00)')
     parser.add_argument('--acceleration-scaling', type=float, default=1.00,
                         help='MoveIt planning acceleration scaling (0 < value <= 1; default 1.00)')
-    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.40,
+    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.60,
                         help='Independent Cartesian lift/staged descent velocity scaling '
-                             '(default 0.40, not clamped by --velocity-scaling)')
-    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.25,
+                             '(default 0.60, not clamped by --velocity-scaling)')
+    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.56,
                         help='Independent Cartesian lift/staged descent acceleration scaling '
-                             '(default 0.25, not clamped by --acceleration-scaling)')
+                             '(default 0.56, not clamped by --acceleration-scaling)')
     parser.add_argument('--place-strategy', choices=('direct', 'staged'), default=None,
                         help='staged: transfer to a checkpoint above the release pose, then a '
                              'straight Cartesian descent (default when --place-checkpoint-height '
                              '> 0); direct: one joint-space motion to the release pose '
                              '(default when the checkpoint height is 0)')
-    parser.add_argument('--place-velocity-scaling', type=float, default=0.40,
+    parser.add_argument('--place-velocity-scaling', type=float, default=0.60,
                         help='Velocity cap for the joint-space place/lift transfers (default 0.40, '
                              'also limited by --velocity-scaling). Lower it if the controller aborts.')
-    parser.add_argument('--place-acceleration-scaling', type=float, default=0.25,
+    parser.add_argument('--place-acceleration-scaling', type=float, default=0.56,
                         help='Acceleration cap for those transfers (default 0.25).')
     parser.add_argument('--side-offset-per-deg', type=float, default=None,
                         help='Extra sideways wrist shift per degree of hand yaw, along the object axis '
