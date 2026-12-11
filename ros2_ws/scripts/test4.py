@@ -323,7 +323,8 @@ class PlannedPlacement:
 # The ideal offsets from three runs (hand +18.5 / +10.1 / +5.6 deg: (12.1, 11.6),
 # (12.7, 8.1), (13.5, 5.4) mm) fit within 1 mm; turning it all missed by 3 mm.
 PLACE_HAND_XY = (0.0315, 0.0)
-PLACE_OFFSET_XY = (-0.0180, 0.0022)
+# Hand at +11.5 deg: 2 mm too far left -> y 0.0022 to 0.0002.
+PLACE_OFFSET_XY = (-0.0180, 0.0002)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -3.0
 STEADY_SLOT_LIMIT_M = 0.010
