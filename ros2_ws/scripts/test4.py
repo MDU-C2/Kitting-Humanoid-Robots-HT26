@@ -2925,6 +2925,22 @@ class ObjectPlanner:
             if not self.run_named_step(group, READY_POSE):
                 print(f'READY STOPPED: {group}/{READY_POSE}.')
                 return False
+        # A hand can still be closed after a restart or a stopped run.
+        for group in groups:
+            hand = group.replace('_arm', '_hand')
+            working = group.startswith(self.arm)
+            if (hand, 'hand_home') not in states or self.near_named_pose(hand, 'hand_home'):
+                continue
+            joints = list(states[(hand, 'hand_home')])
+            if not working and self._fresh_joint_values(joints) is None:
+                print(f'READY: no feedback from {hand}; not opened.')
+                continue
+            print(f'READY: opening {hand} (hand_home). Anything it holds drops.')
+            if not self.run_named_step(hand, 'hand_home'):
+                if working:
+                    print(f'READY STOPPED: {hand} did not open.')
+                    return False
+                print(f'READY: {hand} did not open (not used, continuing).')
         print(f'READY COMPLETE: {", ".join(groups)} at {READY_POSE}.')
         return True
 
