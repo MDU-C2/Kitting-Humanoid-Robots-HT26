@@ -332,7 +332,7 @@ PLACE_OFFSET_XY = (-0.0180, -0.0008)
 # the hand about its forward axis, pivoting on the part (+ = left side up). 0 = off.
 # 2026-12-11: with -3 deg still 2 mm; and the far long side 3-4 mm too high -> pitch.
 PLACE_ROLL_DEG = -5.0
-PLACE_PITCH_DEG = 3.0                  # + = fingers (far side) down
+PLACE_PITCH_DEG = 0.0                  # + = fingers (far side) down; 6 and 3 made it worse
 PLACE_PIVOT_UP_M = 0.088               # wrist above the part centre
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -1.0
