@@ -3319,7 +3319,7 @@ class ObjectPlanner:
 
     def check_transfer_height(self, label, trajectory):
         """The table is not in the MoveIt scene: refuse a transfer that dips. The
-        held part may not go lower than at the end above the hole (minus 5 mm), the
+        held part may not go lower than 4.5 cm above its release height, the
         wrist not lower than its ends (minus 2 cm), and the fingertips (0.20 m along
         wrist x) must stay above z = +2 cm; the table is at about -5.5 cm."""
         part = getattr(self.carry, 'inhand_p', None) or (0.21, 0.06, 0.03)
@@ -3347,7 +3347,8 @@ class ObjectPlanner:
         for k, what in ((0, 'wrist'), (1, 'fingertips'), (2, 'held part centre')):
             lowest = min(h[k] for h in heights)
             limit = (min(heights[0][0], heights[-1][0]) - 0.02 if k == 0
-                     else 0.02 if k == 1 else heights[-1][2] - 0.005)
+                     else 0.02 if k == 1
+                     else heights[-1][2] - self.place_checkpoint_height + 0.045)
             print(f'{label}: {what} lowest {lowest*1000:.0f} mm (start '
                   f'{heights[0][k]*1000:.0f}, end {heights[-1][k]*1000:.0f}).')
             if lowest < limit:
