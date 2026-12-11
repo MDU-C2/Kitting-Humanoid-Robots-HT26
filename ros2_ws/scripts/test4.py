@@ -3869,7 +3869,7 @@ class ObjectPlanner:
         print('VERIFY the part is really in the hand and was grasped with these offsets, '
               'then: list -> place HOLE_ID -> review in RViz -> execute_place.')
 
-    def release_held(self):
+    def release_held(self, stay=False):
         """Open the hand (hand_home) at the CURRENT arm pose after a placement that
         reached, or stopped near, the release pose. Operator judgement required."""
         if self.carry is None or self.carry.status not in (
@@ -3895,7 +3895,7 @@ class ObjectPlanner:
         self.placement = None
         print('RELEASE COMPLETE: hand_home executed. Physical release and seating are not '
               'independently measured.')
-        if AUTO_READY_AFTER_PLACE:
+        if AUTO_READY_AFTER_PLACE and not stay:
             self.retreat_and_ready()
 
     def retry_lift(self):
@@ -4589,6 +4589,8 @@ def main():
                     client.adopt_held()
                 elif command == 'release':
                     client.release_held()
+                elif command == 'release stay':  # open the hand, arm stays put
+                    client.release_held(stay=True)
                 elif command.startswith('place '):
                     tokens = command[len('place '):].split()
                     if len(tokens) == 1:
