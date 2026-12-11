@@ -328,6 +328,8 @@ PLACE_HAND_XY = (0.0315, 0.0)
 PLACE_OFFSET_XY = (-0.0180, 0.0002)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -1.0
+# Grip angle the look usually measures (-15 to -21 deg on 2026-12-11).
+INHAND_TYPICAL_GRIP_DEG = -20.0
 STEADY_SLOT_LIMIT_M = 0.010
 STEADY_GRIP_LIMIT_M = 0.015
 STEADY_SLOT_MAX_AGE_S = 900.0
@@ -1226,6 +1228,9 @@ class ObjectPlanner:
             ref, tray_xy = self.place_reference(hole, hole.object_id)
             if ref is None:
                 return  # no orientation to check against
+            # The look turns the hand by the grip angle, so check that heading.
+            ref += (INHAND_YAW_OFFSET_DEG - INHAND_TYPICAL_GRIP_DEG
+                    - getattr(self, 'place_yaw_offset_deg', 0.0))
             hp = hole.pose.position
             wanted = karis_reach.place_headings(ref)
             print(f'REACH: checking {hole.object_id} (slot heading {ref:+.1f} deg) '
