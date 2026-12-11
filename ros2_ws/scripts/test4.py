@@ -327,7 +327,7 @@ PLACE_HAND_XY = (0.0315, 0.0)
 # Hand at +11.5 deg: 2 mm too far left -> y 0.0022 to 0.0002.
 PLACE_OFFSET_XY = (-0.0180, 0.0002)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
-INHAND_YAW_OFFSET_DEG = -3.0
+INHAND_YAW_OFFSET_DEG = -1.0
 STEADY_SLOT_LIMIT_M = 0.010
 STEADY_GRIP_LIMIT_M = 0.015
 STEADY_SLOT_MAX_AGE_S = 900.0
