@@ -310,7 +310,8 @@ class PlannedPlacement:
 # too far right and 4 mm too close (several runs) -> (0.024, 0.021), then 2 mm
 # more to the right.
 # Then 2 mm right, 1 mm closer and 2 deg counter-clockwise more.
-PLACE_OFFSET_XY = (0.0218, 0.0176)
+# Then 2 mm more to the right.
+PLACE_OFFSET_XY = (0.0213, 0.0157)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = 2.0
 # The offset was tuned with the hand released at this heading and belongs to the
