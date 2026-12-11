@@ -3758,6 +3758,9 @@ class ObjectPlanner:
         if label.startswith(('nudge/descend', 'nudge/push', 'nudge/up', 'nudge/over')):  # at the tray, hand around the part: slow
             request.max_velocity_scaling_factor *= 0.5
             request.max_acceleration_scaling_factor *= 0.5
+        if label.startswith('nudge/push'):  # at 0.5 it knocked the part over
+            request.max_velocity_scaling_factor *= 0.4
+            request.max_acceleration_scaling_factor *= 0.4
         if label.startswith('show/'):  # free space: full speed
             request.max_velocity_scaling_factor = 1.0
             request.max_acceleration_scaling_factor = 1.0
