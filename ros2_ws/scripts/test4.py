@@ -376,7 +376,8 @@ SHOW_MEASURE_S = 2.5       # measuring time
 INHAND_BIAS_XY = (-0.0315, -0.0008)
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
 # Arm motions that keep the precise wrist feedback; all others are loose.
-STRICT_GOAL_LABELS = ('show/turn', 'approach/descend', 'place/cartesian_lower')
+STRICT_GOAL_LABELS = ('show/turn', 'approach/descend', 'place/cartesian_lower',
+                      'nudge/descend', 'nudge/push')
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
                            # should be are ignored (the detector also boxes the hand
@@ -414,6 +415,13 @@ SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
 SHOW_RAISED_FILE = '/tmp/g1_show_raised.json'
 # Slots and tray angle seen before the last pick (for adopt_held after a restart).
 SLOT_MEMORY_FILE = '/tmp/g1_slot_memory.pkl'
+# KARIS_NUDGE_V1: after a placement, look where the part lies and push it into the
+# slot with the fingers ('nudge').
+LAST_PLACE_FILE = '/tmp/g1_last_place.json'
+NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the edge 7-17
+NUDGE_MAX_M = 0.025           # further off than this: not a nudge
+NUDGE_DOWN_M = 0.003          # pushed this far below the release height
+NUDGE_PULL_M = 0.004          # fingers loosened: pull back toward the wrist
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
@@ -2988,10 +2996,106 @@ class ObjectPlanner:
                   'Confirm hand state physically before proceeding.')
             return False
         self.carry = None
+        try:
+            with open(LAST_PLACE_FILE, 'w') as f:
+                json.dump({'hole_id': place.hole_id, 'hole': list(place.hole_xyz),
+                           'wrist': list(place.target_wrist_xyz),
+                           'quat': list(place.wrist_quaternion), 'time': time.time()}, f)
+        except OSError as exc:
+            print(f'NUDGE: last placement not saved ({exc}).')
         print('PLACE COMPLETE: hand_home executed. Physical object release and '
               'seating are not independently measured.')
         if AUTO_READY_AFTER_PLACE:
             self.retreat_and_ready()
+        return True
+
+    def nudge_error(self, hole_id, old_hole):
+        """Averaged (dx, dy, dz) of the ratblock lying at the slot, minus the slot."""
+        parts, holes = [], []
+        for _ in range(6):
+            msg = self.new_objects()
+            for o in msg.objects:
+                p = o.pose.position
+                xyz = (p.x, p.y, p.z)
+                if (o.object_id == hole_id
+                        and str(getattr(o, 'mode', '')).lower() in ('empty', 'filled')):
+                    holes.append(xyz)
+                elif self.is_ratblock(o) and math.dist(xyz[:2], old_hole[:2]) <= 0.05:
+                    parts.append(xyz)
+        if len(parts) < 3 or len(holes) < 3:
+            raise RuntimeError(f'NUDGE: part seen {len(parts)}, slot seen {len(holes)} of 6 '
+                               'times; not enough.')
+        part = [sorted(v[i] for v in parts)[len(parts) // 2] for i in range(3)]
+        hole = [sorted(v[i] for v in holes)[len(holes) // 2] for i in range(3)]
+        if math.dist(hole[:2], old_hole[:2]) > 0.010:
+            raise RuntimeError('NUDGE: the tray moved more than 1 cm since the placement.')
+        return tuple(part[i] - hole[i] for i in range(3))
+
+    def nudge(self):
+        """KARIS_NUDGE_V1: look at the placed part; if it is not down in the slot, take
+        it loosely where it lies, push it to the slot and down, let go, go back."""
+        if self.carry is not None:
+            raise RuntimeError('nudge is only for an empty hand, after a placement.')
+        self.check_arm_execution_allowed()
+        with open(LAST_PLACE_FILE) as f:
+            last = json.load(f)
+        if time.time() - last['time'] > 900.0:
+            raise RuntimeError('NUDGE: the last placement is over 15 min old.')
+        group = f'{self.arm}_hand'
+        if not self.near_named_pose(f'{self.arm}_arm', READY_POSE):
+            raise RuntimeError(f'NUDGE: the arm must be at {READY_POSE} (free view).')
+        dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
+        quat, goal = tuple(last['quat']), tuple(last['wrist'])
+        # The fingers point along the wrist's +X.
+        fx, fy, _ = karis_inhand.rotate(quat, (1.0, 0.0, 0.0))
+        n = math.hypot(fx, fy)
+        fx, fy = fx / n, fy / n
+        along, side = dx * fx + dy * fy, -dx * fy + dy * fx
+        print(f'NUDGE: the part lies {along*1000:+.1f} mm along the fingers (+ = away), '
+              f'{side*1000:+.1f} mm sideways (+ = left), {dz*1000:+.1f} mm above the slot.')
+        if dz < NUDGE_SEATED_Z_M:
+            print('NUDGE: the part is down in the slot; nothing to do.')
+            return True
+        if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
+            raise RuntimeError(f'NUDGE: too far off (> {NUDGE_MAX_M*1000:.0f} mm); put it '
+                               'back by hand.')
+        grab = (goal[0] + dx, goal[1] + dy, goal[2])
+        above = (grab[0], grab[1], grab[2] + self.place_checkpoint_height)
+        transfer, _ = self.plan_joint_space_wrist_target('nudge/above', above, quat)
+        self.check_transfer_height('nudge/above', transfer)
+        if not self.execute_named_trajectory(transfer, 'nudge/above'):
+            raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
+
+        def straight(label, xyz):
+            traj, _ = self.plan_cartesian_to(label, xyz, quat)
+            if not self.execute_named_trajectory(traj, label):
+                raise RuntimeError(f'{label} failed; hand as it is now. Type ready when clear '
+                                   '(opens the hand).')
+
+        straight('nudge/descend', grab)
+        for pose in ('pre_grip_ratblock', 'grip_ratblock'):
+            if not self.run_named_step(group, pose):
+                raise RuntimeError(f'NUDGE: {pose} failed; inspect the hand.')
+        down = goal[2] - NUDGE_DOWN_M
+        print('NUDGE: pushing the part over the slot and down.')
+        straight('nudge/push', (goal[0], goal[1], down))
+        if not self.run_named_step(group, 'pre_grip_ratblock'):
+            raise RuntimeError('NUDGE: the fingers did not loosen; inspect the hand.')
+        # The opening fingers drag the part away from the wrist: pull it back.
+        straight('nudge/push', (goal[0] - NUDGE_PULL_M * fx,
+                                goal[1] - NUDGE_PULL_M * fy, down))
+        if not self.run_named_step(group, 'hand_home'):
+            raise RuntimeError('NUDGE: the hand did not open; inspect the hand.')
+        print('NUDGE COMPLETE.')
+        if not self.retreat_and_ready():
+            return False
+        try:
+            dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
+            print(f'NUDGE RESULT: {dx*1000:+.1f} / {dy*1000:+.1f} mm from the slot, '
+                  f'{dz*1000:+.1f} mm above: '
+                  + ('IN THE SLOT.' if dz < NUDGE_SEATED_Z_M else 'NOT in the slot.'))
+        except RuntimeError as exc:
+            print(exc)
         return True
 
     def go_ready(self, via=False, both_arms=False):
@@ -3577,6 +3681,9 @@ class ObjectPlanner:
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
+        if label.startswith('nudge/'):  # at the tray, hand around the part: slow
+            request.max_velocity_scaling_factor *= 0.5
+            request.max_acceleration_scaling_factor *= 0.5
         if label.startswith('show/'):  # free space: full speed
             request.max_velocity_scaling_factor = 1.0
             request.max_acceleration_scaling_factor = 1.0
@@ -4735,6 +4842,8 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
+                elif command == 'nudge':
+                    client.nudge()
                 elif command == 'show_up':
                     client.show_up()
                 elif command == 'execute_show stay':
