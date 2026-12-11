@@ -3901,8 +3901,11 @@ class ObjectPlanner:
             raise RuntimeError('A carried-part state already exists '
                                f'(status={self.carry.status}); use recover_place if it '
                                'is place_unknown.')
-        wrist, quat = self.fresh_wrist()
-        yaw = quat_to_rpy_deg(quat)[2]
+        # The grip is fixed in the wrist frame: rebuild it as a palm-down grasp at
+        # heading 0, so it is right whatever way the hand points now (show pose).
+        wrist, _ = self.fresh_wrist()
+        yaw = 0.0
+        quat = self.wrist_orientation(yaw)
         off_x, off_y = self.wrist_offset_xy(self.wrist_backoff, yaw)
         offset = (off_x, off_y, self.height)
         part_xyz = tuple(wrist[i] - offset[i] for i in range(3))
@@ -3912,7 +3915,7 @@ class ObjectPlanner:
         self.carry = CarriedObject('adopted_after_restart', 'ratblockchamfer', part_xyz,
                                    offset, quat, 'lifted')
         print('ADOPTED HELD PART (assumed ratblock_chamfer): wrist yaw '
-              f'{yaw:+.1f} deg, wrist-to-part offset ({off_x:+.3f}, {off_y:+.3f}, '
+              f'{yaw:+.1f} deg (reference), wrist-to-part offset ({off_x:+.3f}, {off_y:+.3f}, '
               f'{self.height:+.3f}) m, part centre estimated at ({part_xyz[0]:+.3f}, '
               f'{part_xyz[1]:+.3f}, {part_xyz[2]:+.3f}) pelvis.')
         print('VERIFY the part is really in the hand and was grasped with these offsets, '
