@@ -3089,8 +3089,21 @@ class ObjectPlanner:
             hand[f'{self.arm}_{finger}_1_joint'] = curl
         states[(group, 'nudge_' + stroke)] = hand
         above = wrist_at(start, self.place_checkpoint_height)
-        transfer, _ = self.plan_joint_space_wrist_target('nudge/above', above, quat)
-        self.check_transfer_height('nudge/above', transfer)
+        # Straight up first: from READY_POSE the joint path dips on the way.
+        here, here_q = self.fresh_wrist()
+        lift, _ = self.plan_cartesian_to('nudge/raise', (here[0], here[1], here[2] + 0.08),
+                                         here_q, min_partial=0.04)
+        if not self.execute_named_trajectory(lift, 'nudge/raise'):
+            raise RuntimeError('NUDGE: the raise failed; inspect the robot.')
+        for attempt in range(4):
+            try:
+                transfer, _ = self.plan_joint_space_wrist_target('nudge/above', above, quat)
+                self.check_transfer_height('nudge/above', transfer)
+                break
+            except RuntimeError as exc:
+                if attempt == 3 or 'timeout' in str(exc):
+                    raise
+                print(f'NUDGE: {exc} Planning again.')
         if not self.execute_named_trajectory(transfer, 'nudge/above'):
             raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
         if not self.run_named_step(group, 'nudge_' + stroke):
@@ -3699,7 +3712,7 @@ class ObjectPlanner:
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
-        if label.startswith('nudge/'):  # at the tray, hand around the part: slow
+        if label.startswith(('nudge/descend', 'nudge/push', 'nudge/up')):  # at the tray, hand around the part: slow
             request.max_velocity_scaling_factor *= 0.5
             request.max_acceleration_scaling_factor *= 0.5
         if label.startswith('show/'):  # free space: full speed
