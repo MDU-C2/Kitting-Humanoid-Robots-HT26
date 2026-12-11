@@ -4414,7 +4414,7 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.003,
+    parser.add_argument('--release-clearance', type=float, default=-0.002,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
@@ -4545,8 +4545,8 @@ def main():
         parser.error('--max-step-attempts must be between 1 and 10')
     if not math.isfinite(args.lift_height) or not 0.05 <= args.lift_height <= 0.40:
         parser.error('--lift-height must be in [0.05,0.40] metres')
-    if not math.isfinite(args.release_clearance) or not 0.0 <= args.release_clearance <= 0.15:
-        parser.error('--release-clearance must be in [0.0,0.15] metres')
+    if not math.isfinite(args.release_clearance) or not -0.005 <= args.release_clearance <= 0.15:
+        parser.error('--release-clearance must be in [-0.005,0.15] metres')
     if not math.isfinite(args.yaw_period) or not 10.0 <= args.yaw_period <= 360.0:
         parser.error('--yaw-period must be in [10,360] degrees')
     if not math.isfinite(args.yaw_reference):
