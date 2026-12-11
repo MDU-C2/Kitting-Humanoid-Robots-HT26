@@ -376,13 +376,24 @@ SHOW_JOINTS_FAR = {'right': {
     'right_shoulder_yaw_joint': 0.4059, 'right_elbow_joint': 0.2992,
     'right_wrist_roll_joint': 1.5656, 'right_wrist_pitch_joint': 0.2211,
     'right_wrist_yaw_joint': 0.4650}}
-SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR}
-SHOW_POSE = 'far'
+# 'noglare' (2026-12-11): set in RViz from 'far'; the lamp shone into the camera
+# off the part's top face there. Part ~37 cm from the camera, mid-picture.
+SHOW_JOINTS_NOGLARE = {'right': {
+    'right_shoulder_pitch_joint': -0.2142, 'right_shoulder_roll_joint': -0.1694,
+    'right_shoulder_yaw_joint': 0.3592, 'right_elbow_joint': 0.2855,
+    'right_wrist_roll_joint': 1.4669, 'right_wrist_pitch_joint': 0.2402,
+    'right_wrist_yaw_joint': 0.7524}}
+SHOW_POSES = {'near': SHOW_JOINTS_NEAR, 'far': SHOW_JOINTS_FAR,
+              'noglare': SHOW_JOINTS_NOGLARE}
+SHOW_POSE = 'noglare'
 SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
+# The raised pose of the last show, for 'show_up' (also after a planner restart).
+SHOW_RAISED_FILE = '/tmp/g1_show_raised.json'
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
-INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': INHAND_BIAS_XY}
+INHAND_BIAS_BY_POSE = {'near': INHAND_BIAS_XY, 'far': INHAND_BIAS_XY,
+                       'noglare': INHAND_BIAS_XY}  # not measured separately yet
 INHAND_BIAS_XY = INHAND_BIAS_BY_POSE[SHOW_POSE]
 INHAND_LOG = '/workspace/karis_goal_logs/inhand_measurements.jsonl'
 # 2026-12-10: after a placement (and release) the arm goes back to READY_POSE by
@@ -2142,6 +2153,11 @@ class ObjectPlanner:
             msg = self.measured_state()
             raised_joints = {j: float(v) for j, v in zip(msg.name, msg.position)
                              if j in self.joints}
+            try:
+                with open(SHOW_RAISED_FILE, 'w') as f:
+                    json.dump(raised_joints, f)
+            except OSError as exc:
+                print(f'SHOW: raised pose not saved ({exc}).')
             traj, _ = self.plan_joint_space_wrist_target(
                 'show/turn', None, None, joint_target=dict(plan['turn_joints']))
             self.validate_trajectory_start(traj, label='show/turn')
@@ -2202,6 +2218,19 @@ class ObjectPlanner:
         print(f'SHOW COMPLETE: back at the lift pose ({math.dist(back_p, plan["start_p"])*1000:.1f} mm '
               'away). The placement still uses the old grip offset.')
         return True
+
+    def show_up(self):
+        """From a 'stay' show pose back to the raised pose, the way the turn came."""
+        self.check_arm_execution_allowed()
+        with open(SHOW_RAISED_FILE) as f:
+            target = {j: float(v) for j, v in json.load(f).items()}
+        if set(target) != set(self.joints):
+            raise RuntimeError('The saved raised pose does not match the arm joints.')
+        up, _ = self.plan_joint_space_wrist_target('show/up', None, None, joint_target=target)
+        self.validate_trajectory_start(up, label='show/up')
+        self.check_trajectory_waypoints(up, label='show/up')
+        ok = self.execute_named_trajectory(up, 'show/up')
+        print('SHOW UP ' + ('COMPLETE.' if ok else 'STOPPED; inspect the robot.'))
 
     def report_inhand(self, samples, seen, guess_p, guess_q, roll):
         n_seen = len(seen)
@@ -4578,6 +4607,8 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
+                elif command == 'show_up':
+                    client.show_up()
                 elif command == 'execute_show stay':
                     client.execute_show(stay=True)
                 elif command == 'ready':
