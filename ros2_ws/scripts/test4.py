@@ -2115,7 +2115,7 @@ class ObjectPlanner:
                                 float(getattr(obj, 'confidence', float('nan')))))
         return samples, seen, guess_p, guess_q
 
-    def execute_show(self):
+    def execute_show(self, stay=False):
         plan = getattr(self, 'show_plan', None)
         if plan is None or self.carry is None or self.carry.status != 'lifted':
             raise RuntimeError('No show plan. Use show first.')
@@ -2158,6 +2158,9 @@ class ObjectPlanner:
             rclpy.spin_once(self.node, timeout_sec=0.05)
         samples, seen, guess_p, guess_q = self.collect_inhand(SHOW_MEASURE_S)
         self.report_inhand(samples, seen, guess_p, guess_q, plan['roll'])
+        if stay:
+            print('SHOW COMPLETE: staying in the show pose (adjust it in RViz).')
+            return True
         if not SHOW_RETURN and getattr(self.carry, 'inhand_p', None) is not None:
             # 2026-12-10: the place transfer starts from the raised pose (the
             # transfer straight from the show pose hit the table): back the way
@@ -4575,6 +4578,8 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
+                elif command == 'execute_show stay':
+                    client.execute_show(stay=True)
                 elif command == 'ready':
                     client.go_ready(via=True, both_arms=True)
                 elif command.startswith('kit '):
