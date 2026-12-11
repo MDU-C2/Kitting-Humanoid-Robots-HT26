@@ -422,16 +422,19 @@ NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the ed
 NUDGE_MAX_M = 0.040           # further off than this: not a nudge
 NUDGE_Z_M = 0.004             # push this far above the release height (tips touched the tray)
 NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the release
-# One push each: (finger curl rad, start (along, left), end (along, left)) of the wrist
-# in mm from the release pose, along = where the fingers point. With the part seated its
-# centre is at 228 / +30 mm in the wrist frame (part 30 x 52 mm); URDF finger positions:
-# curl 0.66: tips at 223 along, 77 down, index +33, little -35 left; curl 0.9: 192..211.
-# The thumb stays open (hand_home): closing it sweeps the part sideways.
+# One push each: (finger curl rad, end (along, left), push direction (along, left)).
+# End: wrist in mm from the release pose, along = where the fingers point, where the
+# fingers just touch a seated part. 'pull' is measured (2026-12-11), the others follow
+# from it: part centre 216 / +30 mm in the wrist frame, part 30 x 52 mm, and the URDF
+# fingers (curl 0.66: tips 223..231 along, index +33, little -35 left). The hand goes
+# down NUDGE_GAP_MM plus the part's error before the end. The thumb stays open
+# (hand_home): closing it sweeps the part sideways.
+NUDGE_GAP_MM = 20.0
 NUDGE_STROKES = {
-    # End 20: fingers stopped 3 mm short of a part that had to move 8 mm -> 8.
-    'pull':    (0.6632, (52.0, 0.0), (8.0, 0.0)),
-    'forward': (0.9000, (-32.0, 0.0), (0.0, 0.0)),
-    'left':    (0.6632, (5.0, -85.0), (5.0, -38.0)),
+    'pull':    (0.6632, (8.0, 0.0), (-1.0, 0.0)),
+    'forward': (0.9000, (-12.0, 0.0), (1.0, 0.0)),
+    'left':    (0.6632, (-5.0, -40.0), (0.0, 1.0)),
+    'right':   (0.6632, (-5.0, 101.0), (0.0, -1.0)),
 }
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
@@ -3044,9 +3047,10 @@ class ObjectPlanner:
             raise RuntimeError('NUDGE: the tray moved more than 1 cm since the placement.')
         return tuple(part[i] - hole[i] for i in range(3))
 
-    def nudge(self):
+    def nudge(self, which=''):
         """KARIS_NUDGE_V1: look at the placed part; if it is not down in the slot,
-        push it there with the curled fingers (one push), go back and look again."""
+        push it there with the curled fingers, go back and look again. which: '' = one
+        push, chosen by the camera; a direction; or 'all' = from all four sides."""
         if self.carry is not None:
             raise RuntimeError('nudge is only for an empty hand, after a placement.')
         self.check_arm_execution_allowed()
@@ -3066,60 +3070,77 @@ class ObjectPlanner:
         along, side = dx * fx + dy * fy, -dx * fy + dy * fx
         print(f'NUDGE: the part lies {along*1000:+.1f} mm along the fingers (+ = away), '
               f'{side*1000:+.1f} mm sideways (+ = left), {dz*1000:+.1f} mm above the slot.')
-        if dz < NUDGE_SEATED_Z_M:
+        if dz < NUDGE_SEATED_Z_M and not which:
             print('NUDGE: the part is down in the slot; nothing to do.')
             return True
         if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
             raise RuntimeError(f'NUDGE: too far off (> {NUDGE_MAX_M*1000:.0f} mm); put it '
                                'back by hand.')
-        if side < -0.008:
-            stroke = 'left'
-        elif side > 0.012:
-            raise RuntimeError('NUDGE: the part is too far left; no push to the right yet.')
+        if which == 'all':
+            strokes = list(NUDGE_STROKES)
+        elif which:
+            strokes = [which]
+        elif abs(side) > 0.008:
+            strokes = ['left' if side < 0 else 'right']
         else:
-            stroke = 'pull' if along >= -0.001 else 'forward'
-        curl, start, end = NUDGE_STROKES[stroke]
-        print(f'NUDGE: {stroke}.')
+            strokes = ['pull' if along >= -0.001 else 'forward']
+        print(f'NUDGE: {", ".join(strokes)}.')
 
         def wrist_at(offset, up=0.0):
             u, v = offset[0] / 1000.0, offset[1] / 1000.0
             return (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx,
                     goal[2] + NUDGE_Z_M + up)
 
-        states = self.load_srdf_states()
-        hand = dict(states[(group, 'hand_home')])
-        for finger in ('little', 'ring', 'middle', 'index'):
-            hand[f'{self.arm}_{finger}_1_joint'] = curl
-        states[(group, 'nudge_' + stroke)] = hand
-        above = wrist_at(start, self.place_checkpoint_height)
-        # Straight up first: from READY_POSE the joint path dips on the way.
-        here, here_q = self.fresh_wrist()
-        lift, _ = self.plan_cartesian_to('nudge/raise', (here[0], here[1], here[2] + 0.08),
-                                         here_q, min_partial=0.04)
-        if not self.execute_named_trajectory(lift, 'nudge/raise'):
-            raise RuntimeError('NUDGE: the raise failed; inspect the robot.')
-        for attempt in range(4):
-            try:
-                transfer, _ = self.plan_joint_space_wrist_target('nudge/above', above, quat)
-                self.check_transfer_height('nudge/above', transfer, empty=True)
-                break
-            except RuntimeError as exc:
-                if attempt == 3 or 'timeout' in str(exc):
-                    raise
-                print(f'NUDGE: {exc} Planning again.')
-        if not self.execute_named_trajectory(transfer, 'nudge/above'):
-            raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
-        if not self.run_named_step(group, 'nudge_' + stroke):
-            raise RuntimeError('NUDGE: the fingers did not curl; type ready when clear.')
+        def start_of(stroke):
+            _, end, way = NUDGE_STROKES[stroke]
+            # How far the part must move this way (camera), then the gap.
+            need = max(0.0, -(along * way[0] + side * way[1])) * 1000.0
+            back = NUDGE_GAP_MM + min(need, 25.0)
+            return (end[0] - way[0] * back, end[1] - way[1] * back)
 
         def straight(label, xyz):
             traj, _ = self.plan_cartesian_to(label, xyz, quat)
             if not self.execute_named_trajectory(traj, label):
                 raise RuntimeError(f'{label} failed. Type ready when clear.')
 
-        straight('nudge/descend', wrist_at(start))
-        straight('nudge/push', wrist_at(end))
-        straight('nudge/up', wrist_at(end, NUDGE_UP_M))
+        states = self.load_srdf_states()
+        # Straight up first: from READY_POSE the joint path dips on the way.
+        here, here_q = self.fresh_wrist()
+        lift, _ = self.plan_cartesian_to('nudge/raise', (here[0], here[1], here[2] + 0.08),
+                                         here_q, min_partial=0.04)
+        if not self.execute_named_trajectory(lift, 'nudge/raise'):
+            raise RuntimeError('NUDGE: the raise failed; inspect the robot.')
+        done = 0
+        for stroke in strokes:
+            curl, end, _ = NUDGE_STROKES[stroke]
+            start = start_of(stroke)
+            print(f'NUDGE: push {stroke}.')
+            try:
+                if done:
+                    straight('nudge/over', wrist_at(start, NUDGE_UP_M))
+                else:
+                    above = wrist_at(start, self.place_checkpoint_height)
+                    transfer, _ = self.plan_joint_space_wrist_target(
+                        'nudge/above', above, quat)
+                    self.check_transfer_height('nudge/above', transfer, empty=True)
+                    if not self.execute_named_trajectory(transfer, 'nudge/above'):
+                        raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
+            except PlanningFailed as exc:  # nothing moved
+                print(f'NUDGE: {stroke} skipped, out of reach ({exc}).')
+                continue
+            hand = dict(states[(group, 'hand_home')])
+            for finger in ('little', 'ring', 'middle', 'index'):
+                hand[f'{self.arm}_{finger}_1_joint'] = curl
+            states[(group, 'nudge_' + stroke)] = hand
+            if not (self.near_named_pose(group, 'nudge_' + stroke)
+                    or self.run_named_step(group, 'nudge_' + stroke)):
+                raise RuntimeError('NUDGE: the fingers did not curl; type ready when clear.')
+            straight('nudge/descend', wrist_at(start))
+            straight('nudge/push', wrist_at(end))
+            straight('nudge/up', wrist_at(end, NUDGE_UP_M))
+            done += 1
+        if not done:
+            raise RuntimeError('NUDGE: no push was possible. Type ready.')
         print('NUDGE COMPLETE.')
         if not self.retreat_and_ready():
             return False
@@ -3717,7 +3738,7 @@ class ObjectPlanner:
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
-        if label.startswith(('nudge/descend', 'nudge/push', 'nudge/up')):  # at the tray, hand around the part: slow
+        if label.startswith(('nudge/descend', 'nudge/push', 'nudge/up', 'nudge/over')):  # at the tray, hand around the part: slow
             request.max_velocity_scaling_factor *= 0.5
             request.max_acceleration_scaling_factor *= 0.5
         if label.startswith('show/'):  # free space: full speed
@@ -4878,8 +4899,11 @@ def main():
                                      args_[1:] if len(args_) == 4 else None)
                 elif command == 'execute_show':
                     client.execute_show()
-                elif command == 'nudge':
-                    client.nudge()
+                elif command == 'nudge' or command.startswith('nudge '):
+                    which = command[len('nudge'):].strip()
+                    if which not in ('', 'all', *NUDGE_STROKES):
+                        raise RuntimeError('nudge [all | ' + ' | '.join(NUDGE_STROKES) + ']')
+                    client.nudge(which)
                 elif command == 'show_up':
                     client.show_up()
                 elif command == 'execute_show stay':
