@@ -65,6 +65,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 import math
+import pickle
 import os
 import signal
 import subprocess
@@ -401,6 +402,8 @@ SHOW_POSE = 'noglare'
 SHOW_JOINTS = SHOW_POSES[SHOW_POSE]
 # The raised pose of the last show, for 'show_up' (also after a planner restart).
 SHOW_RAISED_FILE = '/tmp/g1_show_raised.json'
+# Slots and tray angle seen before the last pick (for adopt_held after a restart).
+SLOT_MEMORY_FILE = '/tmp/g1_slot_memory.pkl'
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
@@ -1190,6 +1193,24 @@ class ObjectPlanner:
             yaw = object_rpy_deg(trays[0])[2]
             self.tray_memory = (trays[0].object_id, yaw, time.monotonic())
             print(f'STEADY: remembered tray {trays[0].object_id} yaw {yaw:+.1f} deg.')
+        try:
+            with open(SLOT_MEMORY_FILE, 'wb') as f:
+                pickle.dump((self.slot_memory, self.slot_hole_memory, self.tray_memory), f)
+        except (OSError, pickle.PickleError) as exc:
+            print(f'STEADY: slot memory not saved ({exc}).')
+
+    def load_slot_memory(self):
+        """After a planner restart with a held part: the slots seen before the pick
+        (the age limit still applies)."""
+        try:
+            with open(SLOT_MEMORY_FILE, 'rb') as f:
+                self.slot_memory, self.slot_hole_memory, self.tray_memory = pickle.load(f)
+        except (OSError, pickle.PickleError, ValueError) as exc:
+            print(f'STEADY: no saved slot memory ({exc}).')
+            return
+        for hole_id, (xy, when) in self.slot_memory.items():
+            print(f'STEADY: {hole_id} at ({xy[0]:+.4f}, {xy[1]:+.4f}) as seen '
+                  f'{time.monotonic() - when:.0f} s ago (before the restart).')
 
     def check_pick_placeable(self, object_id):
         """Refuse a ratblock pick when no empty slot can be placed exactly with
@@ -3327,7 +3348,7 @@ class ObjectPlanner:
     def check_transfer_height(self, label, trajectory):
         """The table is not in the MoveIt scene: refuse a transfer that dips. The
         held part may not go lower than 4.5 cm above its release height, the
-        wrist not lower than its ends (minus 5 cm), and the fingertips (0.20 m along
+        wrist not lower than its ends (minus 2 cm), and the fingertips (0.20 m along
         wrist x) must stay above z = +2 cm; the table is at about -5.5 cm."""
         part = getattr(self.carry, 'inhand_p', None) or (0.21, 0.06, 0.03)
         jt = trajectory.joint_trajectory
@@ -3353,7 +3374,7 @@ class ObjectPlanner:
             heights.append((o.position.z, tip, held))
         for k, what in ((0, 'wrist'), (1, 'fingertips'), (2, 'held part centre')):
             lowest = min(h[k] for h in heights)
-            limit = (min(heights[0][0], heights[-1][0]) - 0.05 if k == 0
+            limit = (min(heights[0][0], heights[-1][0]) - 0.02 if k == 0
                      else 0.02 if k == 1
                      else heights[-1][2] - self.place_checkpoint_height + 0.045)
             print(f'{label}: {what} lowest {lowest*1000:.0f} mm (start '
@@ -4355,7 +4376,7 @@ def main():
     parser.add_argument('--release-tolerance', type=float, default=0.010,
                         help='Max wrist distance (m) from the release pose that still allows opening '
                              'the hand (default 0.010).')
-    parser.add_argument('--place-checkpoint-height', type=float, default=0.12,
+    parser.add_argument('--place-checkpoint-height', type=float, default=0.18,
                         help='Place via a wrist checkpoint this many metres ABOVE the release '
                              'wrist pose (default 0.05). 0 = go directly to the release pose.')
     parser.add_argument('--srdf', default=None,
@@ -4666,6 +4687,7 @@ def main():
                     client.recover_place()
                 elif command == 'adopt_held':
                     client.adopt_held()
+                    client.load_slot_memory()
                 elif command == 'release':
                     client.release_held()
                 elif command == 'release stay':  # open the hand, arm stays put
