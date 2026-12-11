@@ -2544,7 +2544,7 @@ class ObjectPlanner:
                 grip_err = inhand_err
                 slot_heading = align_ref_yaw + INHAND_YAW_OFFSET_DEG
                 print(f'INHAND: using the measured grip angle {grip_err:+.1f} deg '
-                      '(plus the {INHAND_YAW_OFFSET_DEG:+.1f} deg placement trim).')
+                      f'(plus the {INHAND_YAW_OFFSET_DEG:+.1f} deg placement trim).')
             else:
                 grip_err = ((self.carry.pickup_part_yaw_raw_deg - pickup_yaw_deg - 90.0)
                             + 90.0) % 180.0 - 90.0
@@ -2829,10 +2829,10 @@ class ObjectPlanner:
             wait_until = time.monotonic() + (max(0.0, SONG_LEAD_S - dur) if PLACE_SONG else 0.0)
             while time.monotonic() < wait_until:
                 rclpy.spin_once(self.node, timeout_sec=0.05)
-            # Precise only when the transfer itself ends at the release pose.
+            # Precise above the hole too: a loose stop left the hand tilted 2.3-3 deg
+            # and the lowering (limit 2 deg) was refused every time.
             if not self.execute_named_trajectory(
-                    place.transfer_trajectory, 'place/joint_transfer',
-                    strict=place.descent_trajectory is None):
+                    place.transfer_trajectory, 'place/joint_transfer', strict=True):
                 raise RuntimeError('Joint-space transfer execution reported failure')
             self.start_song()  # no-op if the timer already started it
             # Only the explicitly selected 'staged' strategy lowers separately.
