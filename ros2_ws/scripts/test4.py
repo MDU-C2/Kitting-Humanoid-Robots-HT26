@@ -3112,7 +3112,7 @@ class ObjectPlanner:
             _, end, way = NUDGE_STROKES[stroke]
             # How far the part must move this way (camera), then the gap.
             need = max(0.0, -(along * way[0] + side * way[1])) * 1000.0
-            back = NUDGE_GAP_MM + min(need, 25.0)
+            back = NUDGE_GAP_MM + min(need, 12.0)
             return (end[0] - way[0] * back, end[1] - way[1] * back)
 
         def straight(label, xyz):
