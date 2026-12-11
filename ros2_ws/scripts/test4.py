@@ -4329,7 +4329,7 @@ def main():
     parser.add_argument('--release-tolerance', type=float, default=0.010,
                         help='Max wrist distance (m) from the release pose that still allows opening '
                              'the hand (default 0.010).')
-    parser.add_argument('--place-checkpoint-height', type=float, default=0.05,
+    parser.add_argument('--place-checkpoint-height', type=float, default=0.12,
                         help='Place via a wrist checkpoint this many metres ABOVE the release '
                              'wrist pose (default 0.05). 0 = go directly to the release pose.')
     parser.add_argument('--srdf', default=None,
