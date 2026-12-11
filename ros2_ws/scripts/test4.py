@@ -420,6 +420,7 @@ SLOT_MEMORY_FILE = '/tmp/g1_slot_memory.pkl'
 LAST_PLACE_FILE = '/tmp/g1_last_place.json'
 NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the edge 7-17
 NUDGE_MAX_M = 0.040           # further off than this: not a nudge
+NUDGE_Z_M = 0.004             # push this far above the release height (tips touched the tray)
 NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the release
 # One push each: (finger curl rad, start (along, left), end (along, left)) of the wrist
 # in mm from the release pose, along = where the fingers point. With the part seated its
@@ -427,7 +428,8 @@ NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the rel
 # curl 0.66: tips at 223 along, 77 down, index +33, little -35 left; curl 0.9: 192..211.
 # The thumb stays open (hand_home): closing it sweeps the part sideways.
 NUDGE_STROKES = {
-    'pull':    (0.6632, (52.0, 0.0), (20.0, 0.0)),
+    # End 20: fingers stopped 3 mm short of a part that had to move 8 mm -> 8.
+    'pull':    (0.6632, (52.0, 0.0), (8.0, 0.0)),
     'forward': (0.9000, (-32.0, 0.0), (0.0, 0.0)),
     'left':    (0.6632, (5.0, -85.0), (5.0, -38.0)),
 }
@@ -3081,7 +3083,8 @@ class ObjectPlanner:
 
         def wrist_at(offset, up=0.0):
             u, v = offset[0] / 1000.0, offset[1] / 1000.0
-            return (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx, goal[2] + up)
+            return (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx,
+                    goal[2] + NUDGE_Z_M + up)
 
         states = self.load_srdf_states()
         hand = dict(states[(group, 'hand_home')])
