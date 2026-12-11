@@ -437,7 +437,8 @@ NUDGE_PART_MM = (216.0, 30.0)   # seated part centre in the wrist frame (along, 
 NUDGE_STROKES = {
     'pull':    (0.6632, (8.0, 0.0), (-1.0, 0.0)),
     'forward': (0.9000, (-12.0, 0.0), (1.0, 0.0)),
-    'left':    (0.6632, (-5.0, -40.0), (0.0, 1.0)),
+    # -40 stopped 3 mm short (2026-12-11).
+    'left':    (0.6632, (-5.0, -36.0), (0.0, 1.0)),
     'right':   (0.6632, (-5.0, 101.0), (0.0, -1.0)),
 }
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
@@ -3049,6 +3050,7 @@ class ObjectPlanner:
         hole = [sorted(v[i] for v in holes)[len(holes) // 2] for i in range(3)]
         if math.dist(hole[:2], old_hole[:2]) > 0.010:
             raise RuntimeError('NUDGE: the tray moved more than 1 cm since the placement.')
+        self.nudge_tray_shift = (hole[0] - old_hole[0], hole[1] - old_hole[1])
         return tuple(part[i] - hole[i] for i in range(3))
 
     def nudge(self, which=''):
@@ -3067,6 +3069,11 @@ class ObjectPlanner:
             raise RuntimeError(f'NUDGE: the arm must be at {READY_POSE} (free view).')
         dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
         quat, goal = tuple(last['quat']), tuple(last['wrist'])
+        # The pushes can drag the tray along a little.
+        shift = self.nudge_tray_shift
+        goal = (goal[0] + shift[0], goal[1] + shift[1], goal[2])
+        print(f'NUDGE: the tray moved {shift[0]*1000:+.1f} / {shift[1]*1000:+.1f} mm '
+              'since the placement; following it.')
         # The fingers point along the wrist's +X.
         fx, fy, _ = karis_inhand.rotate(quat, (1.0, 0.0, 0.0))
         n = math.hypot(fx, fy)
