@@ -430,6 +430,10 @@ NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the rel
 # down NUDGE_GAP_MM plus the part's error before the end. The thumb stays open
 # (hand_home): closing it sweeps the part sideways.
 NUDGE_GAP_MM = 20.0
+# The left finger was nearer to the part than the right one (about 8 deg): turn the hand
+# clockwise (seen from above) about the part, so the row of fingers is parallel to it.
+NUDGE_TURN_DEG = -8.0
+NUDGE_PART_MM = (216.0, 30.0)   # seated part centre in the wrist frame (along, left)
 NUDGE_STROKES = {
     'pull':    (0.6632, (8.0, 0.0), (-1.0, 0.0)),
     'forward': (0.9000, (-12.0, 0.0), (1.0, 0.0)),
@@ -3067,6 +3071,12 @@ class ObjectPlanner:
         fx, fy, _ = karis_inhand.rotate(quat, (1.0, 0.0, 0.0))
         n = math.hypot(fx, fy)
         fx, fy = fx / n, fy / n
+        u, v = NUDGE_PART_MM[0] / 1000.0, NUDGE_PART_MM[1] / 1000.0
+        centre = (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx)
+        turn = karis_inhand.axis_angle((0.0, 0.0, 1.0), NUDGE_TURN_DEG)
+        quat = karis_inhand.qmul(turn, quat)
+        fx, fy, _ = karis_inhand.rotate(turn, (fx, fy, 0.0))
+        goal = (centre[0] - u * fx + v * fy, centre[1] - u * fy - v * fx, goal[2])
         along, side = dx * fx + dy * fy, -dx * fy + dy * fx
         print(f'NUDGE: the part lies {along*1000:+.1f} mm along the fingers (+ = away), '
               f'{side*1000:+.1f} mm sideways (+ = left), {dz*1000:+.1f} mm above the slot.')
