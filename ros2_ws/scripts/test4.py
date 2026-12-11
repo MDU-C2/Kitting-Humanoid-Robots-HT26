@@ -330,8 +330,10 @@ PLACE_HAND_XY = (0.0345, 0.0)
 PLACE_OFFSET_XY = (-0.0180, -0.0008)
 # The part hung with its left end 3 mm too high (two placements, 2026-12-11): roll
 # the hand about its forward axis, pivoting on the part (+ = left side up). 0 = off.
-PLACE_ROLL_DEG = -3.0
-PLACE_ROLL_PIVOT_M = (-0.030, 0.088)   # wrist seen from the part: left, up
+# 2026-12-11: with -3 deg still 2 mm; and the far long side 3-4 mm too high -> pitch.
+PLACE_ROLL_DEG = -5.0
+PLACE_PITCH_DEG = 6.0                  # + = fingers (far side) down
+PLACE_PIVOT_UP_M = 0.088               # wrist above the part centre
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -1.0
 # Grip angle the look usually measures (-15 to -21 deg on 2026-12-11).
@@ -2716,21 +2718,23 @@ class ObjectPlanner:
                 else:
                     print(f'INHAND: measured grip is {diff*1000:.0f} mm from the calibrated '
                           f'one (> {INHAND_MAX_SHIFT_M*1000:.0f}); NOT used.')
-            # Roll about the hand's forward axis without moving the part.
-            roll, a = math.radians(PLACE_ROLL_DEG), math.radians(yaw_try)
-            left, up = PLACE_ROLL_PIVOT_M
-            d_left = left * (math.cos(roll) - 1.0) - up * math.sin(roll)
-            d_up = left * math.sin(roll) + up * (math.cos(roll) - 1.0)
-            rotated_offset = (rotated_offset[0] - d_left * math.sin(a),
-                              rotated_offset[1] + d_left * math.cos(a),
-                              rotated_offset[2] + d_up)
+            # Level the held part: roll about the hand's forward axis and pitch
+            # about its left axis, pivoting on the part so that it stays put.
+            a = math.radians(yaw_try)
+            level_q = karis_inhand.qmul(
+                karis_inhand.axis_angle((math.cos(a), math.sin(a), 0.0), PLACE_ROLL_DEG),
+                karis_inhand.axis_angle((-math.sin(a), math.cos(a), 0.0), PLACE_PITCH_DEG))
+            arm = (rotated_offset[0], rotated_offset[1], PLACE_PIVOT_UP_M)
+            turned = karis_inhand.rotate(level_q, arm)
+            rotated_offset = tuple(rotated_offset[i] + turned[i] - arm[i] for i in range(3))
+            print(f'LEVEL: hand rolled {PLACE_ROLL_DEG:+.0f}, pitched {PLACE_PITCH_DEG:+.0f} deg; '
+                  'wrist moved ' + ' '.join(f'{(turned[i]-arm[i])*1000:+.1f}' for i in range(3))
+                  + ' mm.')
             target_wrist = tuple(object_target[i] + rotated_offset[i] for i in range(3))
             # Place checkpoint: directly above the release wrist pose.
             above = (target_wrist[0], target_wrist[1],
                      target_wrist[2] + self.place_checkpoint_height)
-            place_quat = karis_inhand.qmul(
-                karis_inhand.axis_angle((math.cos(a), math.sin(a), 0.0), PLACE_ROLL_DEG),
-                self.wrist_orientation(yaw_try))
+            place_quat = karis_inhand.qmul(level_q, self.wrist_orientation(yaw_try))
             if self.place_strategy == 'staged':
                 print(f'PLACE: checkpoint {self.place_checkpoint_height*100:.0f} cm above the '
                       f'release pose at ({above[0]:+.4f}, {above[1]:+.4f}, {above[2]:+.4f}) pelvis')
