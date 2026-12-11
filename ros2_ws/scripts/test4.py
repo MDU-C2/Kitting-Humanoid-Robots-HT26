@@ -3124,6 +3124,9 @@ class ObjectPlanner:
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
+        if label.startswith('place/lower'):  # half speed into the slot
+            request.max_velocity_scaling_factor *= 0.5
+            request.max_acceleration_scaling_factor *= 0.25
         waypoint = Pose()
         waypoint.position.x, waypoint.position.y, waypoint.position.z = target_xyz
         (waypoint.orientation.x, waypoint.orientation.y,
@@ -3181,7 +3184,7 @@ class ObjectPlanner:
     PLACE_JOINT_LOWER_MAX_TRAVEL = 0.80
     PLACE_JOINT_LOWER_LATERAL_M = 0.003
     PLACE_JOINT_LOWER_ROT_DEG = 2.0
-    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.30
+    PLACE_JOINT_LOWER_PEAK_RAD_S = 0.15
 
     def plan_place_lowering(self, label, joints, target_xyz, locked_quat, mode=None,
                             reviewed=None):
@@ -3297,7 +3300,7 @@ class ObjectPlanner:
 
     def _min_jerk_trajectory(self, start, goal, travel):
         """Minimum-jerk joint interpolation; peak joint speed limited."""
-        duration = max(2.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
+        duration = max(4.0, 1.875 * travel / self.PLACE_JOINT_LOWER_PEAK_RAD_S)
         n = max(20, int(math.ceil(travel / 0.01)))
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
@@ -3508,6 +3511,9 @@ class ObjectPlanner:
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
+        if label.startswith('show/'):  # free space: full speed
+            request.max_velocity_scaling_factor = 1.0
+            request.max_acceleration_scaling_factor = 1.0
         goal = Pose()
         goal.position.x, goal.position.y, goal.position.z = target_xyz
         (goal.orientation.x, goal.orientation.y, goal.orientation.z,
@@ -4311,10 +4317,10 @@ def main():
                              'straight Cartesian descent (default when --place-checkpoint-height '
                              '> 0); direct: one joint-space motion to the release pose '
                              '(default when the checkpoint height is 0)')
-    parser.add_argument('--place-velocity-scaling', type=float, default=0.60,
+    parser.add_argument('--place-velocity-scaling', type=float, default=1.00,
                         help='Velocity cap for the joint-space place/lift transfers (default 0.40, '
                              'also limited by --velocity-scaling). Lower it if the controller aborts.')
-    parser.add_argument('--place-acceleration-scaling', type=float, default=0.56,
+    parser.add_argument('--place-acceleration-scaling', type=float, default=1.00,
                         help='Acceleration cap for those transfers (default 0.25).')
     parser.add_argument('--side-offset-per-deg', type=float, default=None,
                         help='Extra sideways wrist shift per degree of hand yaw, along the object axis '
@@ -4342,7 +4348,7 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.003,
+    parser.add_argument('--release-clearance', type=float, default=0.005,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
