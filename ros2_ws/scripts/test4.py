@@ -294,8 +294,8 @@ class PlannedPlacement:
 
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
 # reach check so it looks at the same spot.
-# Correction added to every slot position (x forward, y left), given at the hand
-# heading PLACE_OFFSET_HEADING_DEG.
+# Correction added to every slot position (x forward, y left), plus a
+# part that turns with the hand (PLACE_HAND_XY).
 # 2026-12-08: y +0.009 -> -0.004 (two placements landed 1.0 and 1.5 cm too far
 # left) -> -0.009 (the next one was still 0.5 cm too far left).
 # With the 10 deg hand turn below: y -0.009 -> -0.002 (landed 7.5 mm too far
@@ -315,13 +315,17 @@ class PlannedPlacement:
 # far and 10 mm too far left (user), and about 7 deg too far CCW (camera) ->
 # (0.0142, 0.0071) and -3 deg. The 'far' pose had (0.0213, 0.0157) and +2 deg.
 # Then 2 mm closer (the wrist feedback at the release pushed the part 2 mm out).
-PLACE_OFFSET_XY = (0.0122, 0.0072)
+# 2026-12-11: turning the whole offset with the hand was wrong for other headings.
+# Split in two, offset(h) = R(h) * PLACE_HAND_XY + PLACE_OFFSET_XY:
+#  - hand part: cancels INHAND_BIAS_XY again (that bias came from the calibrated
+#    grip, which holds the camera's error at the table, not the hand's);
+#  - fixed pelvis part: the camera's error at the tray.
+# The ideal offsets from three runs (hand +18.5 / +10.1 / +5.6 deg: (12.1, 11.6),
+# (12.7, 8.1), (13.5, 5.4) mm) fit within 1 mm; turning it all missed by 3 mm.
+PLACE_HAND_XY = (0.0315, 0.0)
+PLACE_OFFSET_XY = (-0.0180, 0.0022)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -3.0
-# The offset was tuned with the hand released at this heading and belongs to the
-# grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
-# too far right when the robot stood 8-12 deg differently to the tray.)
-PLACE_OFFSET_HEADING_DEG = 5.8
 STEADY_SLOT_LIMIT_M = 0.010
 STEADY_GRIP_LIMIT_M = 0.015
 STEADY_SLOT_MAX_AGE_S = 900.0
@@ -431,7 +435,8 @@ def set_place_offset(x, y):
 
 def place_offset_xy(heading_deg):
     """Placement correction in pelvis XY for a release hand heading (deg)."""
-    return karis_reach.rotate_xy(PLACE_OFFSET_XY, heading_deg - PLACE_OFFSET_HEADING_DEG)
+    hand = karis_reach.rotate_xy(PLACE_HAND_XY, heading_deg)
+    return (hand[0] + PLACE_OFFSET_XY[0], hand[1] + PLACE_OFFSET_XY[1])
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
