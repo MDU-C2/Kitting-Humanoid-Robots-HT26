@@ -437,8 +437,8 @@ NUDGE_PART_MM = (216.0, 30.0)   # seated part centre in the wrist frame (along, 
 NUDGE_STROKES = {
     'pull':    (0.6632, (8.0, 0.0), (-1.0, 0.0)),
     'forward': (0.9000, (-12.0, 0.0), (1.0, 0.0)),
-    # -40 stopped 3 mm short (2026-12-11).
-    'left':    (0.6632, (-5.0, -36.0), (0.0, 1.0)),
+    # -40 stopped 5 mm short (2026-12-11).
+    'left':    (0.6632, (-5.0, -35.0), (0.0, 1.0)),
     'right':   (0.6632, (-5.0, 101.0), (0.0, -1.0)),
 }
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
