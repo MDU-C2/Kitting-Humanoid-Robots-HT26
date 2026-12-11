@@ -306,7 +306,10 @@ class PlannedPlacement:
 # tray yaw 0, 2 mm too far left at -5 deg, 1 mm too far left at +11.5 deg (no
 # trend with the tray angle) -> +0.004. (-0.001 had been right before a restart
 # of the robot and PCs on 2026-12-08; the cause of that shift is unknown.)
-PLACE_OFFSET_XY = (0.013, 0.004)
+# 2026-12-11, far show pose with the measured grip: (0.013, 0.004) landed 20 mm
+# too far right and 4 mm too close (several runs) -> (0.024, 0.021), then 2 mm
+# more to the right.
+PLACE_OFFSET_XY = (0.0234, 0.0191)
 # The offset was tuned with the hand released at this heading and belongs to the
 # grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
 # too far right when the robot stood 8-12 deg differently to the tray.)
@@ -394,7 +397,7 @@ SONG_DIR = Path(__file__).resolve().parent / 'robot_audio'
 SONG_PYTHON = '/opt/mamba/envs/xr/bin/python'  # has unitree_sdk2py
 SONG_IFACE = os.environ.get('G1_INTERFACE', 'enx50a03000b0dc')
 SONG_VOLUME = 100
-SONG_LEAD_S = 5.0  # start this long before the arm is above the hole
+SONG_LEAD_S = 4.0  # start this long before the arm is above the hole
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -2819,6 +2822,10 @@ class ObjectPlanner:
             self.song_timer = threading.Timer(max(0.0, dur - SONG_LEAD_S), self.start_song)
             self.song_timer.daemon = True
             self.song_timer.start()
+            # A transfer shorter than the lead waits, so the lead is really kept.
+            wait_until = time.monotonic() + (max(0.0, SONG_LEAD_S - dur) if PLACE_SONG else 0.0)
+            while time.monotonic() < wait_until:
+                rclpy.spin_once(self.node, timeout_sec=0.05)
             # Precise only when the transfer itself ends at the release pose.
             if not self.execute_named_trajectory(
                     place.transfer_trajectory, 'place/joint_transfer',
