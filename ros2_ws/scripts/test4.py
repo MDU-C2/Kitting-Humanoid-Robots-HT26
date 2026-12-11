@@ -323,7 +323,9 @@ class PlannedPlacement:
 #  - fixed pelvis part: the camera's error at the tray.
 # The ideal offsets from three runs (hand +18.5 / +10.1 / +5.6 deg: (12.1, 11.6),
 # (12.7, 8.1), (13.5, 5.4) mm) fit within 1 mm; turning it all missed by 3 mm.
-PLACE_HAND_XY = (0.0315, 0.0)
+# 0.0315 cancels INHAND_BIAS_XY; +3 mm: the opening fingers drag the part 3 mm
+# forward, so lower it INTO the slot instead of 3 mm short of it.
+PLACE_HAND_XY = (0.0345, 0.0)
 # Hand at +11.5 deg: 2 mm too far left -> y 0.0022 to 0.0002.
 PLACE_OFFSET_XY = (-0.0180, 0.0002)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
@@ -4381,7 +4383,7 @@ def main():
     parser.add_argument('--release-tolerance', type=float, default=0.010,
                         help='Max wrist distance (m) from the release pose that still allows opening '
                              'the hand (default 0.010).')
-    parser.add_argument('--place-checkpoint-height', type=float, default=0.18,
+    parser.add_argument('--place-checkpoint-height', type=float, default=0.20,
                         help='Place via a wrist checkpoint this many metres ABOVE the release '
                              'wrist pose (default 0.05). 0 = go directly to the release pose.')
     parser.add_argument('--srdf', default=None,
@@ -4394,7 +4396,7 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.005,
+    parser.add_argument('--release-clearance', type=float, default=0.003,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
