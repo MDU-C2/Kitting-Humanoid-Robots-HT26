@@ -311,9 +311,12 @@ class PlannedPlacement:
 # more to the right.
 # Then 2 mm right, 1 mm closer and 2 deg counter-clockwise more.
 # Then 2 mm more to the right.
-PLACE_OFFSET_XY = (0.0213, 0.0157)
+# 2026-12-11, 'noglare' show pose, tray -3.4 deg, hand at +18.5 deg: landed 5 mm too
+# far and 10 mm too far left (user), and about 7 deg too far CCW (camera) ->
+# (0.0142, 0.0071) and -3 deg. The 'far' pose had (0.0213, 0.0157) and +2 deg.
+PLACE_OFFSET_XY = (0.0142, 0.0071)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
-INHAND_YAW_OFFSET_DEG = 2.0
+INHAND_YAW_OFFSET_DEG = -3.0
 # The offset was tuned with the hand released at this heading and belongs to the
 # grip, so it turns with the hand. (Fixed in the pelvis frame it left the part
 # too far right when the robot stood 8-12 deg differently to the tray.)
@@ -2874,10 +2877,10 @@ class ObjectPlanner:
             wait_until = time.monotonic() + (max(0.0, SONG_LEAD_S - dur) if PLACE_SONG else 0.0)
             while time.monotonic() < wait_until:
                 rclpy.spin_once(self.node, timeout_sec=0.05)
-            # Precise above the hole too: a loose stop left the hand tilted 2.3-3 deg
-            # and the lowering (limit 2 deg) was refused every time.
+            # No wrist feedback above the hole; only if the lowering is refused from
+            # there (a loose stop can tilt the hand a few degrees) is it corrected.
             if not self.execute_named_trajectory(
-                    place.transfer_trajectory, 'place/joint_transfer', strict=True):
+                    place.transfer_trajectory, 'place/joint_transfer'):
                 raise RuntimeError('Joint-space transfer execution reported failure')
             self.start_song()  # no-op if the timer already started it
             # Only the explicitly selected 'staged' strategy lowers separately.
@@ -2890,24 +2893,20 @@ class ObjectPlanner:
                                        'target (limit 20 mm)')
                 # The RViz descent preview was based on the predicted transfer end.
                 # Replan from fresh actual joints to prevent stale start-state use.
-                measured = self.measured_state(timeout=3.0)
-                arm_positions = dict(zip(measured.name, measured.position))
-                preview_start = dict(zip(
-                    place.descent_trajectory.joint_trajectory.joint_names,
-                    place.descent_trajectory.joint_trajectory.points[0].positions))
-                start_delta = max(abs(arm_positions[j] - preview_start[j])
-                                  for j in self.joints)
-                print(f'place/lower: fresh post-transfer arm state, '
-                      f'preview start delta={start_delta:.4f} rad.')
-                fresh_descent, _ = self.plan_place_lowering(
-                    'place/lower/live', arm_positions, place.target_wrist_xyz,
-                    place.wrist_quaternion, mode=place.lower_mode,
-                    reviewed=place.descent_trajectory)
-                self.check_refreshed_descent_preview(place.descent_trajectory,
-                                                     fresh_descent)
-                self.validate_trajectory_start(fresh_descent, label='place/lower/live')
-                self.check_trajectory_waypoints(fresh_descent,
-                                                label='place/lower/live')
+                try:
+                    fresh_descent = self.live_place_lowering(place)
+                except RuntimeError as exc:
+                    print(f'place/lower: refused from the loose stop ({exc}); '
+                          'correcting the wrist above the hole first.')
+                    jt = place.transfer_trajectory.joint_trajectory
+                    end = dict(zip(jt.joint_names, jt.points[-1].positions))
+                    fix, _ = self.plan_joint_space_wrist_target(
+                        'place/correct_above', None, None,
+                        joint_target={j: float(end[j]) for j in self.joints})
+                    if not self.execute_named_trajectory(fix, 'place/correct_above',
+                                                         strict=True):
+                        raise RuntimeError('Correction above the hole failed')
+                    fresh_descent = self.live_place_lowering(place)
                 if not self.execute_named_trajectory(fresh_descent,
                                                      'place/cartesian_lower'):
                     raise RuntimeError('Cartesian lowering execution reported failure')
@@ -3037,10 +3036,8 @@ class ObjectPlanner:
         goal.request.group_name = f'{self.arm}_arm'
         goal.request.num_planning_attempts = 5
         goal.request.allowed_planning_time = 15.0
-        goal.request.max_velocity_scaling_factor = min(self.velocity_scaling,
-                                                       self.place_velocity_scaling)
-        goal.request.max_acceleration_scaling_factor = min(self.acceleration_scaling,
-                                                           self.place_acceleration_scaling)
+        goal.request.max_velocity_scaling_factor = self.place_velocity_scaling
+        goal.request.max_acceleration_scaling_factor = self.place_acceleration_scaling
         goal.request.start_state.is_diff = True
         constraints = Constraints()
         constraints.name = 'karis_place_wrist_target'
@@ -3411,6 +3408,22 @@ class ObjectPlanner:
                                'from the release pose')
         print(f'{label}: joint lowering FK-checked at {len(jt.points)} waypoints: '
               f'sideways <= {worst_lat*1000:.1f} mm, hand tilt <= {worst_rot:.2f} deg.')
+
+    def live_place_lowering(self, place):
+        """Plan and check the lowering from the arm's measured joints."""
+        measured = self.measured_state(timeout=3.0)
+        arm = dict(zip(measured.name, measured.position))
+        jt = place.descent_trajectory.joint_trajectory
+        start = dict(zip(jt.joint_names, jt.points[0].positions))
+        print('place/lower: fresh post-transfer arm state, preview start delta='
+              f'{max(abs(arm[j] - start[j]) for j in self.joints):.4f} rad.')
+        fresh, _ = self.plan_place_lowering(
+            'place/lower/live', arm, place.target_wrist_xyz, place.wrist_quaternion,
+            mode=place.lower_mode, reviewed=place.descent_trajectory)
+        self.check_refreshed_descent_preview(place.descent_trajectory, fresh)
+        self.validate_trajectory_start(fresh, label='place/lower/live')
+        self.check_trajectory_waypoints(fresh, label='place/lower/live')
+        return fresh
 
     def check_refreshed_descent_preview(self, reviewed, refreshed):
         """Refuse an unreviewed endpoint change in the live-replanned descent.
@@ -4016,8 +4029,8 @@ class ObjectPlanner:
         goal.request.group_name = group
         goal.request.num_planning_attempts = 5
         goal.request.allowed_planning_time = 15.0
-        goal.request.max_velocity_scaling_factor = self.velocity_scaling
-        goal.request.max_acceleration_scaling_factor = self.acceleration_scaling
+        goal.request.max_velocity_scaling_factor = 1.0  # named poses: free space
+        goal.request.max_acceleration_scaling_factor = 1.0
         goal.request.start_state.is_diff = True
         c = Constraints()
         c.name = f'karis_kit_{group}_{pose_name}'
@@ -4302,14 +4315,14 @@ def main():
                         help='Maximum seconds between planning and execution')
     parser.add_argument('--max-start-error', type=float, default=0.06,
                         help='Maximum measured/planned starting joint mismatch (rad)')
-    parser.add_argument('--velocity-scaling', type=float, default=1.00,
+    parser.add_argument('--velocity-scaling', type=float, default=0.50,
                         help='MoveIt planning velocity scaling (0 < value <= 1; default 1.00)')
-    parser.add_argument('--acceleration-scaling', type=float, default=1.00,
+    parser.add_argument('--acceleration-scaling', type=float, default=0.50,
                         help='MoveIt planning acceleration scaling (0 < value <= 1; default 1.00)')
-    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.60,
+    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.30,
                         help='Independent Cartesian lift/staged descent velocity scaling '
                              '(default 0.60, not clamped by --velocity-scaling)')
-    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.56,
+    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.28,
                         help='Independent Cartesian lift/staged descent acceleration scaling '
                              '(default 0.56, not clamped by --acceleration-scaling)')
     parser.add_argument('--place-strategy', choices=('direct', 'staged'), default=None,
@@ -4672,6 +4685,15 @@ def main():
                     client.show_up()
                 elif command == 'execute_show stay':
                     client.execute_show(stay=True)
+                elif command == 'arm_clear':  # both arms beside the body, before a pipeline stop
+                    if client.carry is not None:
+                        raise RuntimeError('An object may be held.')
+                    client.check_arm_execution_allowed()
+                    for group in ('right_arm', 'left_arm'):
+                        if not client.run_named_step(group, READY_VIA_POSE):
+                            break
+                    else:
+                        print('ARM CLEAR COMPLETE.')
                 elif command == 'ready':
                     client.go_ready(via=True, both_arms=True)
                 elif command.startswith('kit '):
