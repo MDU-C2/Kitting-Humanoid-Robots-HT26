@@ -314,7 +314,8 @@ class PlannedPlacement:
 # 2026-12-11, 'noglare' show pose, tray -3.4 deg, hand at +18.5 deg: landed 5 mm too
 # far and 10 mm too far left (user), and about 7 deg too far CCW (camera) ->
 # (0.0142, 0.0071) and -3 deg. The 'far' pose had (0.0213, 0.0157) and +2 deg.
-PLACE_OFFSET_XY = (0.0142, 0.0071)
+# Then 2 mm closer (the wrist feedback at the release pushed the part 2 mm out).
+PLACE_OFFSET_XY = (0.0122, 0.0072)
 # Added to the release heading when the grip angle was measured (+ = CCW from above).
 INHAND_YAW_OFFSET_DEG = -3.0
 # The offset was tuned with the hand released at this heading and belongs to the
