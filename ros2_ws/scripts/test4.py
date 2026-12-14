@@ -98,6 +98,7 @@ from visualization_msgs.msg import Marker
 import karis_ik_margin as ik_margin
 import karis_reach
 import karis_inhand
+import karis_tag
 
 # KARIS_IK_MARGIN_V1: if the first IK solution is <0.10 rad from a joint limit
 # (or IK fails from the current state), try KARIS_IK_MARGIN_SEEDS extra seeds
@@ -291,6 +292,9 @@ class PlannedPlacement:
     # KARIS_PLACE_JOINT_LOWER_V1: 'cartesian' or 'joint'; the live re-plan uses
     # the SAME method as the reviewed preview.
     lower_mode: str = 'cartesian'
+    # The slot position the placement aimed at (the one read at READY when it was
+    # remembered; the live one during planning is half hidden by the raised arm).
+    aimed_hole_xyz: object = None
 
 
 # Fine-tune of the part's release position (pelvis frame, m); also used by the
@@ -327,7 +331,8 @@ class PlannedPlacement:
 # forward, so lower it INTO the slot instead of 3 mm short of it.
 PLACE_HAND_XY = (0.0345, 0.0)
 # Hand at +11.5 deg: 2 mm too far left -> y 0.0022 to 0.0002.
-PLACE_OFFSET_XY = (-0.0180, -0.0008)
+# 2026-12-14: nearly always 5 mm too far from the robot (user) -> x -0.023.
+PLACE_OFFSET_XY = (-0.0230, -0.0008)
 # The part hung with its left end 3 mm too high (two placements, 2026-12-11): roll
 # the hand about its forward axis, pivoting on the part (+ = left side up). 0 = off.
 # 2026-12-11: with -3 deg still 2 mm; and the far long side 3-4 mm too high -> pitch.
@@ -419,6 +424,10 @@ SLOT_MEMORY_FILE = '/tmp/g1_slot_memory.pkl'
 # slot with the fingers ('nudge').
 LAST_PLACE_FILE = '/tmp/g1_last_place.json'
 NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the edge 7-17
+# The height reading is not reliable (2026-12-14: three seated parts read 8..14 mm
+# high). The slot leaves about 2 mm play, so a part within this of the slot centre
+# (along and sideways) is down in it whatever the height says.
+NUDGE_SEATED_XY_M = 0.0035
 NUDGE_MAX_M = 0.040           # further off than this: not a nudge
 NUDGE_Z_M = 0.004             # push this far above the release height (tips touched the tray)
 NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the release
@@ -435,12 +444,23 @@ NUDGE_GAP_MM = 20.0
 NUDGE_TURN_DEG = -8.0
 NUDGE_PART_MM = (216.0, 30.0)   # seated part centre in the wrist frame (along, left)
 NUDGE_STROKES = {
-    'pull':    (0.6632, (8.0, 0.0), (-1.0, 0.0)),
-    'forward': (0.9000, (-12.0, 0.0), (1.0, 0.0)),
+    'pull':    (0.6632, (-2.0, 0.0), (-1.0, 0.0)),
+    'forward': (0.9000, (-4.0, 0.0), (1.0, 0.0)),
     # -40 stopped 5 mm short (2026-12-11).
-    'left':    (0.6632, (-5.0, -35.0), (0.0, 1.0)),
-    'right':   (0.6632, (-5.0, 101.0), (0.0, -1.0)),
+    'left':    (0.6632, (-20.0, -34.0), (0.0, 1.0)),
+    'right':   (0.6632, (-5.0, 78.0), (0.0, -1.0)),
 }
+# Per-stroke height change (m) on top of NUDGE_Z_M. Right touched the part too high
+# (2026-12-14, the user: about 15 mm), so it goes 12 mm lower.
+NUDGE_STROKE_DZ = {'right': -0.010, 'forward': -0.003}
+# Per-stroke gap before the part (mm). Forward with curled fingers could not descend
+# 23 mm before the part (the knuckles over it), so it starts further back.
+NUDGE_STROKE_GAP_MM = {'forward': 30.0}
+# 'nudge side' (the normal cycle): push only sideways, and only if the part is off by
+# at least NUDGE_SIDE_MIN_M sideways and at most NUDGE_SIDE_ALONG_MAX_M along the
+# fingers; otherwise it says REPICK and the cycle picks the part up again.
+NUDGE_SIDE_MIN_M = 0.002
+NUDGE_SIDE_ALONG_MAX_M = 0.004
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
@@ -458,13 +478,132 @@ READY_RETREAT_M = 0.08
 # (with a message) while it is not defined in the SRDF.
 READY_VIA_POSE = '0_arm_clear'
 # 2026-12-10: song looped on the robot speaker from 'above the hole' until the
-# arm is back in READY_POSE (or the placement stops). '' turns it off.
-PLACE_SONG = 'MLG_NOSCOPE.wav'
+# arm is back in READY_POSE (or the placement stops). Off by default (2026-12-14);
+# turn it on with KARIS_PLACE_SONG=1 (or a file name in robot_audio/sounds).
+_song = os.environ.get('KARIS_PLACE_SONG', '0').strip()
+PLACE_SONG = '' if _song in ('', '0') else ('MLG_NOSCOPE.wav' if _song == '1' else _song)
 SONG_DIR = Path(__file__).resolve().parent / 'robot_audio'
 SONG_PYTHON = '/opt/mamba/envs/xr/bin/python'  # has unitree_sdk2py
 SONG_IFACE = os.environ.get('G1_INTERFACE', 'enx50a03000b0dc')
 SONG_VOLUME = 100
 SONG_LEAD_S = 4.0  # start this long before the arm is above the hole
+# KARIS_TAG_V1 (karis_tag.py): the wrist AprilTag corrects the camera's poses.
+# 'tagcalib' measures the correction (start of each session); it is applied to every
+# object pose while the calibration is younger than TAG_CALIB_MAX_AGE_S.
+# KARIS_TAG=0 turns it off.
+TAG_ENABLED = os.environ.get('KARIS_TAG', '1').strip() != '0'
+TAG_CALIB_MAX_AGE_S = 8 * 3600.0
+TAG_STATE = {'active': False}
+# The fixed pelvis place offset (PLACE_OFFSET_XY) held the camera's error at the
+# tray; with the tag correction that error is gone, so it starts at zero.
+PLACE_OFFSET_XY_TAG = (0.0, 0.0)
+# Limits for a calibration to be used.
+TAG_CALIB_MAX_SHIFT_M = 0.05
+TAG_CALIB_MAX_TURN_DEG = 6.0
+TAG_CALIB_MAX_RMS_MM = 6.0
+TAG_CALIB_MIN_SAMPLES = 5
+# The calibration moves are short and above the tray: wrist floor 14 cm (not 18;
+# five poses were refused at 17 cm on 2026-12-14). Fingertips stay above 10 cm.
+TAG_CALIB_WRIST_FLOOR_M = 0.14
+# Apply only the sideways (x, y) part of the correction. The first calibration
+# (6 poses at 17..24 cm) moved the tray 14 mm down: an extrapolation 20 cm below the
+# poses, too uncertain to lower a held part by. Height and angles stay as measured.
+TAG_CORRECT_XY_ONLY = True
+# Apply the correction to the object poses? Off (2026-12-14): the calibration found
+# camera and arm within 3 mm of each other (11 poses above the tray) without it, and
+# with it plus PLACE_OFFSET_XY_TAG the part landed 22 mm too far. The old place
+# offset is not a camera error. KARIS_TAG_APPLY=1 turns it on. The tag still
+# measures the hand above the hole (a report).
+TAG_APPLY = os.environ.get('KARIS_TAG_APPLY', '0').strip() == '1'
+TAG_LOG = '/workspace/karis_goal_logs/tag_checks.jsonl'
+# KARIS_FOLLOW_LEGS_V1 (2026-12-14): after every placement the tray "moved" 2..10 mm
+# relative to the pelvis though nobody touched it: the robot balances on its legs and
+# the upper body (camera and arm) shifts as the arm reaches out. The slot is read at
+# READY (the tray is never read with the arm over it); the leg joints give how the
+# pelvis moved on the (still) feet until the release, and the lowering follows.
+# KARIS_FOLLOW_LEGS=0 turns it off.
+FOLLOW_LEGS = os.environ.get('KARIS_FOLLOW_LEGS', '1').strip() != '0'
+LEG_MEMORY_FILE = '/tmp/g1_leg_memory.json'
+FOLLOW_LEGS_MAX_M = 0.015
+FOLLOW_LEGS_AGREE_M = 0.005
+# KARIS_PUTDOWN_V1: release height above the grasp when putting a badly held part back.
+PUTDOWN_ABOVE_GRASP_M = 0.015  # a slipped part hangs lower (20 deg: corner ~9 mm, 30 deg: 13 mm)
+PUTDOWN_MAX_GRASP_Z_M = 0.10   # table grasps are at wrist z ~0.05..0.07
+# KARIS_PLACE_LEARN_V1: after each placement the camera measures part minus slot
+# (both by the camera, close together: every error of the chain shows up there).
+# The next placement moves by -PLACE_LEARN_GAIN times that. Steps at most
+# PLACE_LEARN_STEP_M, total at most PLACE_LEARN_MAX_M; only the first look after a
+# placement counts, only if the part is near the slot. Reset by tagcalib, after
+# PLACE_LEARN_MAX_AGE_S, or with 'learnreset'. KARIS_PLACE_LEARN=0 turns it off.
+PLACE_LEARN = os.environ.get('KARIS_PLACE_LEARN', '1').strip() != '0'
+PLACE_LEARN_FILE = '/tmp/g1_place_learn.json'
+PLACE_LEARN_GAIN = 0.5
+PLACE_LEARN_STEP_M = 0.008
+PLACE_LEARN_MAX_M = 0.025
+PLACE_LEARN_MAX_AGE_S = 8 * 3600.0
+PLACE_LEARN_USE_M = 0.025    # part farther than this from the slot: not learned
+PLACE_LEARN_USE_DZ_M = 0.020  # or higher than this (tipped over)
+PLACE_LEARN_RESET_M = 0.030
+
+
+def place_learn_load():
+    try:
+        with open(PLACE_LEARN_FILE) as f:
+            d = json.load(f)
+        if time.time() - float(d['time']) > PLACE_LEARN_MAX_AGE_S:
+            return (0.0, 0.0), 0
+        return (float(d['x']), float(d['y'])), int(d.get('n', 0))
+    except (OSError, ValueError, KeyError):
+        return (0.0, 0.0), 0
+
+
+def place_learn_save(xy, n, hole=None):
+    if hole is None:  # keep the stored slot position
+        try:
+            with open(PLACE_LEARN_FILE) as f:
+                hole = json.load(f).get('hole')
+        except (OSError, ValueError):
+            hole = None
+    with open(PLACE_LEARN_FILE, 'w') as f:
+        json.dump({'x': xy[0], 'y': xy[1], 'n': n, 'time': time.time(), 'hole': hole}, f)
+
+
+def place_learn_check_hole(hole_xyz):
+    """The learned correction belongs to how the robot stands: if the slot is now
+    more than PLACE_LEARN_RESET_M from where it was learned (robot restarted or
+    moved), start again."""
+    try:
+        with open(PLACE_LEARN_FILE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    old = d.get('hole')
+    if old is None or math.dist(old[:2], hole_xyz[:2]) > PLACE_LEARN_RESET_M:
+        if old is not None and (abs(d.get('x', 0.0)) + abs(d.get('y', 0.0))) > 0:
+            print(f'LEARN: the slot is {math.dist(old[:2], hole_xyz[:2])*1000:.0f} mm from '
+                  'where the correction was learned (robot moved); reset.')
+        place_learn_save((0.0, 0.0), 0, list(hole_xyz))
+# Palm-down release orientation (a real placement, 2026-12-14) and the poses shown
+# to the camera: wrist (x, y, z) pelvis, extra yaw about pelvis z, roll about the
+# hand's forward axis (deg). Above the tray area, never below 15 cm.
+TAG_CALIB_QUAT = (-0.7209, -0.1545, 0.1416, 0.6606)
+# 2026-12-14 first run: seen at +15..+20 deg yaw and with +-12 deg roll; not at 0,
+# -15, -20 deg yaw (tag turned away); 15/16 cm high refused (dip guard). So: yaw
+# 0..+25 with roll, 17..24 cm.
+TAG_CALIB_POSES = [
+    ((0.26, -0.20, 0.20), 20.0, 0.0),
+    ((0.22, -0.12, 0.20), 15.0, 0.0),
+    ((0.21, -0.18, 0.20), 0.0, 12.0),
+    ((0.21, -0.22, 0.22), 0.0, -12.0),
+    ((0.24, -0.24, 0.20), 15.0, 0.0),
+    ((0.19, -0.15, 0.20), 15.0, 0.0),
+    ((0.25, -0.14, 0.18), 10.0, 10.0),
+    ((0.20, -0.24, 0.18), 10.0, -10.0),
+    ((0.23, -0.18, 0.24), 20.0, 0.0),
+    ((0.18, -0.20, 0.22), 5.0, 12.0),
+    ((0.26, -0.18, 0.17), 25.0, 0.0),
+    ((0.22, -0.20, 0.19), 10.0, 0.0),
+]
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
 HAND_RETRY_WAIT_S = 2.5
 
@@ -477,7 +616,9 @@ def set_place_offset(x, y):
 def place_offset_xy(heading_deg):
     """Placement correction in pelvis XY for a release hand heading (deg)."""
     hand = karis_reach.rotate_xy(PLACE_HAND_XY, heading_deg)
-    return (hand[0] + PLACE_OFFSET_XY[0], hand[1] + PLACE_OFFSET_XY[1])
+    fixed = PLACE_OFFSET_XY_TAG if TAG_STATE['active'] else PLACE_OFFSET_XY
+    learn = place_learn_load()[0] if PLACE_LEARN else (0.0, 0.0)
+    return (hand[0] + fixed[0] + learn[0], hand[1] + fixed[1] + learn[1])
 
 
 def placement_waypoints(current_wrist_xyz, hole_xyz, wrist_offset, clearance_m,
@@ -886,6 +1027,24 @@ class ObjectPlanner:
         self.last_state = None
         self.last_state_at = 0.0
         self.class_anchors = {}  # helps follow a re-numbered detection without guessing
+        self.cam_corr = None  # KARIS_TAG_V1 correction C (4x4, pelvis), or None
+        self.tag_y = None     # tag in the wrist frame (4x4)
+        self.tag_scale = 1.0  # true tag size / TAG_SIZE_M
+        self.tag_c = None     # the calibrated correction (applied only with TAG_APPLY)
+        self.tag_cam = None
+        if TAG_ENABLED:
+            data = karis_tag.load(TAG_CALIB_MAX_AGE_S)
+            if data is not None:
+                self.use_tag_calib(data['C'], data['Y'], data['scale'], data['Y_raw'])
+                age = (time.time() - data['time']) / 60.0
+                print(f'TAG: using the calibration from {age:.0f} min ago '
+                      f'(rms {data.get("rms_after_mm", float("nan")):.1f} mm).')
+            else:
+                print('TAG: no fresh calibration; run tagcalib (arm at READY, hand empty).')
+            try:  # subscribe now, so the first check has images
+                self.tag_camera()
+            except Exception as exc:
+                print(f'TAG: no detector ({exc}).')
 
         # /joint_states is deliberately two publishers: body and FTP hands.
         # Filter for a complete body message, using BEST_EFFORT for compatibility.
@@ -928,6 +1087,11 @@ class ObjectPlanner:
         # than an old message still waiting in a DDS receive queue.
         if self.last_message_at and received - self.last_message_at >= 0.12:
             self.has_live_object_stream = True
+        if self.cam_corr is not None and msg.header.frame_id == 'pelvis':
+            for obj in msg.objects:
+                karis_tag.correct_pose(self.cam_corr, obj.pose, TAG_CORRECT_XY_ONLY)
+                if hasattr(obj, 'box_pose'):
+                    karis_tag.correct_pose(self.cam_corr, obj.box_pose, TAG_CORRECT_XY_ONLY)
         self.object_msg = msg
         self.last_message_at = received
 
@@ -1230,11 +1394,146 @@ class ObjectPlanner:
             yaw = object_rpy_deg(trays[0])[2]
             self.tray_memory = (trays[0].object_id, yaw, time.monotonic())
             print(f'STEADY: remembered tray {trays[0].object_id} yaw {yaw:+.1f} deg.')
+        # KARIS_FOLLOW_LEGS_V1: how the pelvis stands on the feet while the slot is read.
+        try:
+            feet = self.feet_in_pelvis()
+            with open(LEG_MEMORY_FILE, 'w') as f:
+                json.dump({'feet': {k: v.tolist() for k, v in feet.items()},
+                           'time': time.time()}, f)
+        except Exception as exc:  # never stop a pick for it
+            print(f'FOLLOW: leg pose not remembered ({exc}).')
         try:
             with open(SLOT_MEMORY_FILE, 'wb') as f:
                 pickle.dump((self.slot_memory, self.slot_hole_memory, self.tray_memory), f)
         except (OSError, pickle.PickleError) as exc:
             print(f'STEADY: slot memory not saved ({exc}).')
+
+    def feet_in_pelvis(self, seconds=0.6):
+        """pelvis -> each ankle roll link (4x4), averaged over a short time (the
+        robot balances). Legs are in the robot's /joint_states."""
+        acc = {}
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+            for side in ('left', 'right'):
+                T = karis_tag.tf_matrix(self.tf_buffer, 'pelvis', f'{side}_ankle_roll_link')
+                acc.setdefault(side, []).append(T)
+        out = {}
+        for side, Ts in acc.items():
+            T = Ts[len(Ts) // 2].copy()
+            T[:3, 3] = karis_tag.np.median([t[:3, 3] for t in Ts], axis=0)
+            out[side] = T
+        return out
+
+    def follow_legs(self, place):
+        """KARIS_FOLLOW_LEGS_V1: the feet stand still on the floor and the tray on the
+        table, but the robot balances on its legs, so the pelvis (camera and arm)
+        moves between reading the slot at READY and the release. Map the hole through
+        the feet: hole_now = T_pelvis_foot(now) * inv(T_pelvis_foot(then)) * hole,
+        for both feet, and move the lowering by that."""
+        if not FOLLOW_LEGS:
+            return
+        try:
+            with open(LEG_MEMORY_FILE) as f:
+                mem = json.load(f)
+            if time.time() - float(mem['time']) > STEADY_SLOT_MAX_AGE_S:
+                print('FOLLOW: leg memory too old; not followed.')
+                return
+            now = self.feet_in_pelvis()
+        except Exception as exc:
+            print(f'FOLLOW: legs not read ({exc}); not followed.')
+            return
+        np_ = karis_tag.np
+        hole = np_.array([*place.hole_xyz, 1.0])
+        moved = {}
+        for side, then in mem['feet'].items():
+            p = now[side] @ np_.linalg.inv(np_.array(then)) @ hole
+            moved[side] = (p - hole)[:3]
+        d = (moved['left'] + moved['right']) / 2.0
+        disagree = float(np_.linalg.norm(moved['left'] - moved['right']))
+        print(f'FOLLOW: by the legs the slot moved {d[0]*1000:+.1f} / {d[1]*1000:+.1f} / '
+              f'{d[2]*1000:+.1f} mm (x fwd, y left, z up) relative to the pelvis since it '
+              f'was read (feet agree within {disagree*1000:.1f} mm).')
+        try:
+            with open(TAG_LOG, 'a') as f:
+                f.write(json.dumps({'time': time.time(), 'where': 'follow_legs',
+                                    'delta_mm': [float(v) * 1000 for v in d],
+                                    'disagree_mm': disagree * 1000}) + '\n')
+        except OSError:
+            pass
+        if disagree > FOLLOW_LEGS_AGREE_M:
+            print('FOLLOW: the feet disagree (a step?); not followed.')
+            return
+        if math.hypot(d[0], d[1]) > FOLLOW_LEGS_MAX_M or abs(d[2]) > FOLLOW_LEGS_MAX_M:
+            print('FOLLOW: too large to trust; not followed.')
+            return
+        t = place.target_wrist_xyz
+        place.target_wrist_xyz = (t[0] + float(d[0]), t[1] + float(d[1]), t[2] + float(d[2]))
+        self.last_release_target = place.target_wrist_xyz
+        print('FOLLOW: lowering target moved with it.')
+
+    def ready_held(self):
+        """KARIS_READY_HELD_V1: a re-pick from the tray can push the tray. Holding the
+        part: straight up, to READY_POSE (hand stays closed), and read the slots, the
+        tray and the legs again there, with the arm out of the camera's view."""
+        if self.carry is None or self.carry.status != 'lifted':
+            raise RuntimeError('ready_held: nothing lifted is held.')
+        self.check_arm_execution_allowed()
+        wrist, quat = self.fresh_wrist()
+        up, _ = self.plan_cartesian_to('ready_held/up', (wrist[0], wrist[1], max(wrist[2] + 0.06, 0.22)),
+                                       quat, min_partial=0.03)
+        if not self.execute_named_trajectory(up, 'ready_held/up'):
+            raise RuntimeError('ready_held: the lift failed; hand stays closed.')
+        states = self.load_srdf_states()
+        target = states[(f'{self.arm}_arm', READY_POSE)]
+        traj, _ = self.plan_joint_space_wrist_target(
+            'ready_held/ready', None, None, joint_target={j: float(target[j]) for j in self.joints})
+        # READY is low at the side: the joint path dips (172 mm on 2026-12-14). 15 cm
+        # keeps the held part about 7 cm above the tray.
+        self.check_transfer_height('ready_held/ready', traj, held_wrist_floor=0.15)
+        if not self.execute_named_trajectory(traj, 'ready_held/ready'):
+            raise RuntimeError('ready_held: the move to READY failed; hand stays closed.')
+        settle = time.monotonic() + 1.0
+        while time.monotonic() < settle:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        print('READY HELD: at READY with the part; reading the tray again.')
+        self.remember_slots()
+        print('READY HELD COMPLETE.')
+        return True
+
+    def put_down(self):
+        """KARIS_PUTDOWN_V1: the part sits wrong in the hand (the look says so): put it
+        back where it was picked (released 15 mm above the grasp height), open the
+        hand and go to READY, so the cycle can pick it again."""
+        if self.carry is None or self.carry.status != 'lifted':
+            raise RuntimeError('putdown: nothing lifted is held.')
+        self.check_arm_execution_allowed()
+        c = self.carry
+        grasp = tuple(c.pickup_xyz[i] + c.wrist_to_object_offset[i] for i in range(3))
+        quat = tuple(c.wrist_quaternion)
+        # After adopt_held the 'pick place' is where the arm was (in the air): it
+        # dropped the part from 20 cm on 2026-12-14. Only a real table grasp.
+        if c.object_id == 'adopted_after_restart' or grasp[2] > PUTDOWN_MAX_GRASP_Z_M:
+            raise RuntimeError('putdown: the pick place is not known (adopted part or a '
+                               f'grasp {grasp[2]*1000:.0f} mm high); take the part by hand '
+                               'and type release.')
+        above = (grasp[0], grasp[1], grasp[2] + 0.10)
+        low = (grasp[0], grasp[1], grasp[2] + PUTDOWN_ABOVE_GRASP_M)
+        print(f'PUTDOWN: back to the pick place ({grasp[0]:+.3f}, {grasp[1]:+.3f}), '
+              f'release {PUTDOWN_ABOVE_GRASP_M*1000:.0f} mm above the grasp height.')
+        traj, _ = self.plan_joint_space_wrist_target('putdown/above', above, quat)
+        self.check_transfer_height('putdown/above', traj)
+        if not self.execute_named_trajectory(traj, 'putdown/above'):
+            raise RuntimeError('putdown: transfer failed; hand stays closed. Inspect.')
+        down, _ = self.plan_cartesian_to('putdown/lower', low, quat)
+        if not self.execute_named_trajectory(down, 'putdown/lower'):
+            raise RuntimeError('putdown: lowering failed; hand stays closed. Inspect.')
+        if not self.run_named_step(f'{self.arm}_hand', 'hand_home'):
+            raise RuntimeError('putdown: hand did not open; inspect.')
+        self.carry = None
+        self.placement = None
+        print('PUTDOWN COMPLETE: part released at the pick place.')
+        return self.retreat_and_ready()
 
     def load_slot_memory(self):
         """After a planner restart with a held part: the slots seen before the pick
@@ -2589,6 +2888,8 @@ class ObjectPlanner:
                                'execute_pick successfully first.')
         self.placement = None
         hole, hole_xyz, _ = self.hole_or_remembered(hole_id)
+        if PLACE_LEARN:
+            place_learn_check_hole(hole_xyz)
         current_wrist, _ = self.fresh_wrist()
         object_target, _, _ = placement_waypoints(
             current_wrist, hole_xyz, self.carry.wrist_to_object_offset,
@@ -2603,6 +2904,7 @@ class ObjectPlanner:
         limit = math.inf if self.looked_at_part() else STEADY_SLOT_LIMIT_M
         steady_xy, used, dist = karis_reach.steady(xy, object_target, limit)
         object_target = (steady_xy[0], steady_xy[1], object_target[2])
+        aimed_hole = (steady_xy[0], steady_xy[1], hole_xyz[2])
         if dist is not None:
             print(f'STEADY: slot is {dist*1000:.1f} mm from its position before the pick; '
                   f'using the {"remembered" if used else "LIVE"} one.')
@@ -2702,8 +3004,10 @@ class ObjectPlanner:
             off = place_offset_xy(yaw_try)
             object_target = (slot_target[0] + off[0], slot_target[1] + off[1], slot_target[2])
             if delta == 0.0:
+                lrn, lrn_n = place_learn_load() if PLACE_LEARN else ((0.0, 0.0), 0)
                 print(f'PLACE: offset at hand heading {yaw_try:+.1f} deg: '
-                      f'x {off[0]*1000:+.1f} mm, y {off[1]*1000:+.1f} mm (pelvis).')
+                      f'x {off[0]*1000:+.1f} mm, y {off[1]*1000:+.1f} mm (pelvis; learned '
+                      f'{lrn[0]*1000:+.1f} / {lrn[1]*1000:+.1f} mm from {lrn_n}).')
             rot = math.radians(yaw_try - pickup_yaw_deg)
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
@@ -2837,7 +3141,7 @@ class ObjectPlanner:
             transfer, descent, time.monotonic(), current_wrist, place_quat,
             align_id=align_obj_id,
             align_yaw_deg=(None if align_ref_yaw is None else align_ref_yaw),
-            lower_mode=lower_mode)
+            lower_mode=lower_mode, aimed_hole_xyz=aimed_hole)
         self.publish_placement_markers()
         display = DisplayTrajectory()
         display.trajectory_start = start_state
@@ -2971,6 +3275,7 @@ class ObjectPlanner:
                     raise RuntimeError('Joint-space transfer finished but wrist is '
                                        f'{transfer_error*1000:.1f} mm from above-hole '
                                        'target (limit 20 mm)')
+                self.follow_legs(place)
                 # The RViz descent preview was based on the predicted transfer end.
                 # Replan from fresh actual joints to prevent stale start-state use.
                 try:
@@ -3017,9 +3322,11 @@ class ObjectPlanner:
         self.carry = None
         try:
             with open(LAST_PLACE_FILE, 'w') as f:
-                json.dump({'hole_id': place.hole_id, 'hole': list(place.hole_xyz),
+                json.dump({'hole_id': place.hole_id,
+                           'hole': list(place.aimed_hole_xyz or place.hole_xyz),
                            'wrist': list(place.target_wrist_xyz),
-                           'quat': list(place.wrist_quaternion), 'time': time.time()}, f)
+                           'quat': list(place.wrist_quaternion), 'time': time.time(),
+                           'learned': False}, f)
         except OSError as exc:
             print(f'NUDGE: last placement not saved ({exc}).')
         print('PLACE COMPLETE: hand_home executed. Physical object release and '
@@ -3048,10 +3355,195 @@ class ObjectPlanner:
             holes = [tuple(old_hole)]
         part = [sorted(v[i] for v in parts)[len(parts) // 2] for i in range(3)]
         hole = [sorted(v[i] for v in holes)[len(holes) // 2] for i in range(3)]
-        if math.dist(hole[:2], old_hole[:2]) > 0.010:
-            raise RuntimeError('NUDGE: the tray moved more than 1 cm since the placement.')
-        self.nudge_tray_shift = (hole[0] - old_hole[0], hole[1] - old_hole[1])
+        if math.dist(hole[:2], old_hole[:2]) > 0.020:
+            raise RuntimeError('NUDGE: the tray moved more than 2 cm since the placement.')
+        self.nudge_tray_shift = tuple(hole[i] - old_hole[i] for i in range(3))
         return tuple(part[i] - hole[i] for i in range(3))
+
+    def place_learn(self, dx, dy, dz):
+        """KARIS_PLACE_LEARN_V1: move the next placements by -gain * (part - slot)."""
+        if not PLACE_LEARN:
+            return
+        (lx, ly), n = place_learn_load()
+        err = math.hypot(dx, dy)
+        if err > PLACE_LEARN_USE_M or dz > PLACE_LEARN_USE_DZ_M:
+            print(f'LEARN: part {err*1000:.0f} mm from the slot, {dz*1000:.0f} mm high; '
+                  'not learned from (tipped or far off).')
+            return
+        sx, sy = -PLACE_LEARN_GAIN * dx, -PLACE_LEARN_GAIN * dy
+        step = math.hypot(sx, sy)
+        if step > PLACE_LEARN_STEP_M:
+            sx, sy = sx * PLACE_LEARN_STEP_M / step, sy * PLACE_LEARN_STEP_M / step
+        nx, ny = lx + sx, ly + sy
+        tot = math.hypot(nx, ny)
+        if tot > PLACE_LEARN_MAX_M:
+            nx, ny = nx * PLACE_LEARN_MAX_M / tot, ny * PLACE_LEARN_MAX_M / tot
+        place_learn_save((nx, ny), n + 1)
+        print(f'LEARN: placement {dx*1000:+.1f} / {dy*1000:+.1f} mm off (x fwd, y left); '
+              f'correction now {nx*1000:+.1f} / {ny*1000:+.1f} mm (after {n + 1}).')
+
+    def use_tag_calib(self, C, Y, scale=1.0, Y_raw=None):
+        self.tag_c, self.tag_y = karis_tag.np.asarray(C), karis_tag.np.asarray(Y)
+        # Tag in the wrist fitted without a correction (raw camera), for the check.
+        self.tag_y_raw = karis_tag.np.asarray(Y if Y_raw is None else Y_raw)
+        self.tag_scale = float(scale)
+        if TAG_APPLY:
+            self.cam_corr = self.tag_c
+            TAG_STATE['active'] = True
+
+    def tag_camera(self):
+        if self.tag_cam is None:
+            self.tag_cam = karis_tag.TagCamera(self.node)
+        return self.tag_cam
+
+    def tag_frames(self):
+        """(pelvis->optical nominal, pelvis->wrist FK), both 4x4, from live TF."""
+        rclpy.spin_once(self.node, timeout_sec=0.05)
+        Tpo = karis_tag.tf_matrix(self.tf_buffer, 'pelvis', 'd435_link') @ karis_tag.mount_matrix()
+        Tpw = karis_tag.tf_matrix(self.tf_buffer, 'pelvis', f'{self.arm}_wrist_yaw_link')
+        return Tpo, Tpw
+
+    def tag_wrist_error(self, label):
+        """Where the camera (corrected) sees the wrist minus where the arm says it
+        is, in mm (pelvis x, y, z); None if the tag is not seen. Only a report."""
+        if self.tag_y is None or self.arm != 'right':
+            return None
+        try:
+            T_ot, n, margin = self.tag_camera().measure(frames=6, timeout=3.0)
+            if T_ot is None:
+                print(f'TAG {label}: tag not seen ({n} detections in '
+                      f'{self.tag_camera().images_seen} images).')
+                return None
+            Tpo, Tpw = self.tag_frames()
+            T_ot = T_ot.copy()
+            T_ot[:3, 3] *= self.tag_scale
+            # The raw camera (as the perception sees it), not the correction: this is
+            # what the hole is measured with.
+            cam = Tpo @ T_ot @ karis_tag.np.linalg.inv(self.tag_y_raw)
+            err = [(cam[i, 3] - Tpw[i, 3]) * 1000.0 for i in range(3)]
+            try:
+                with open(TAG_LOG, 'a') as f:
+                    f.write(json.dumps({'time': time.time(), 'where': label, 'err_mm': err,
+                                        'wrist': [float(v) for v in Tpw[:3, 3]],
+                                        'frames': n, 'margin': margin}) + '\n')
+            except OSError:
+                pass
+            print(f'TAG {label}: the camera sees the wrist {err[0]:+.1f} / {err[1]:+.1f} / '
+                  f'{err[2]:+.1f} mm from where the arm puts it (x fwd, y left, z up; '
+                  f'{n} frames, margin {margin:.0f}).')
+            return err
+        except Exception as exc:  # a report only; never stop a placement for it
+            print(f'TAG {label}: no measurement ({exc}).')
+            return None
+
+    def tag_calibrate(self):
+        """KARIS_TAG_V1: show the wrist tag to the camera in TAG_CALIB_POSES, solve
+        the camera correction and use it (and save it for the next planner start)."""
+        if self.arm != 'right':
+            raise RuntimeError('tagcalib: the tag is on the right wrist.')
+        if self.carry is not None:
+            raise RuntimeError('tagcalib needs an empty hand.')
+        self.check_arm_execution_allowed()
+        if not self.near_named_pose(f'{self.arm}_arm', READY_POSE):
+            raise RuntimeError(f'tagcalib: the arm must be at {READY_POSE}.')
+        cam = self.tag_camera()
+        A, P, O = [], [], []
+        here, here_q = self.fresh_wrist()
+        lift, _ = self.plan_cartesian_to('tagcalib/raise', (here[0], here[1], here[2] + 0.08),
+                                         here_q, min_partial=0.04)
+        if not self.execute_named_trajectory(lift, 'tagcalib/raise'):
+            raise RuntimeError('tagcalib: the raise failed; inspect the robot.')
+        try:
+            for i, (xyz, yaw, roll) in enumerate(TAG_CALIB_POSES):
+                q = karis_inhand.qmul(karis_inhand.axis_angle((0.0, 0.0, 1.0), yaw),
+                                      TAG_CALIB_QUAT)
+                if roll:
+                    q = karis_inhand.qmul(q, karis_inhand.axis_angle((1.0, 0.0, 0.0), roll))
+                label = f'tagcalib/{i + 1}'
+                try:
+                    traj, _ = self.plan_joint_space_wrist_target(label, xyz, q)
+                    self.check_transfer_height(label, traj, empty=True,
+                                               wrist_floor=TAG_CALIB_WRIST_FLOOR_M)
+                except RuntimeError as exc:  # nothing moved
+                    print(f'TAG: pose {i + 1} skipped ({exc}).')
+                    continue
+                if not self.execute_named_trajectory(traj, label):
+                    raise RuntimeError(f'{label} failed; type ready when clear.')
+                settle = time.monotonic() + 0.8
+                while time.monotonic() < settle:
+                    rclpy.spin_once(self.node, timeout_sec=0.05)
+                T_ot, n, margin = cam.measure(frames=8, timeout=4.0)
+                if T_ot is None:
+                    print(f'TAG: pose {i + 1}: tag not seen ({n} frames).')
+                    continue
+                Tpo, Tpw = self.tag_frames()
+                A.append(Tpw)
+                P.append(Tpo)
+                O.append(T_ot)
+                print(f'TAG: pose {i + 1}: seen in {n} frames (margin {margin:.0f}), '
+                      f'{T_ot[2, 3]*100:.0f} cm from the camera.')
+        finally:
+            print('TAG: back to READY.')
+            self.retreat_and_ready()
+        if len(A) < TAG_CALIB_MIN_SAMPLES:
+            karis_tag.save_samples(A, P, O)
+            raise RuntimeError(f'tagcalib: tag seen in {len(A)} poses (need '
+                               f'{TAG_CALIB_MIN_SAMPLES}); calibration not changed.')
+        karis_tag.save_samples(A, P, O)
+        return self.tag_solve(A, P, O)
+
+    def tag_solve(self, A, P, O):
+        C, Y, scale, before, after, Y_raw = karis_tag.solve(A, P, O)
+        print(f'TAG CALIB: the tag is {scale * karis_tag.TAG_SIZE_M * 1000:.1f} mm '
+              f'(config {karis_tag.TAG_SIZE_M * 1000:.1f} mm).')
+        turn = math.degrees(math.acos(max(-1.0, min(1.0, (karis_tag.np.trace(C[:3, :3]) - 1) / 2))))
+        rms_b = math.sqrt(sum(e * e for e in before) / len(before))
+        rms_a = math.sqrt(sum(e * e for e in after) / len(after))
+        # How much C moves a point at the tray (where it matters).
+        tray = karis_tag.np.array([0.42, -0.11, -0.035, 1.0])
+        moved = (C @ tray - tray)[:3] * 1000.0
+        print(f'TAG CALIB: {len(A)} poses; error without correction rms {rms_b:.1f} mm, '
+              f'with {rms_a:.1f} mm (max {max(after):.1f}).')
+        print(f'TAG CALIB: correction turns {turn:.2f} deg; at the tray it moves objects '
+              f'{moved[0]:+.1f} / {moved[1]:+.1f} / {moved[2]:+.1f} mm (x fwd, y left, z up).')
+        if turn > TAG_CALIB_MAX_TURN_DEG or rms_a > TAG_CALIB_MAX_RMS_MM \
+                or karis_tag.np.linalg.norm(moved) > TAG_CALIB_MAX_SHIFT_M * 1000.0:
+            raise RuntimeError('TAG CALIB: implausible result; not used.')
+        place_learn_save((0.0, 0.0), 0)
+        print('LEARN: placement correction reset (new calibration).')
+        karis_tag.save(C, Y, {'rms_before_mm': rms_b, 'rms_after_mm': rms_a, 'scale': scale,
+                              'Y_raw': Y_raw,
+                              'samples': len(A), 'tray_shift_mm': moved.tolist()})
+        self.use_tag_calib(C, Y, scale, Y_raw)
+        print('TAG CALIB COMPLETE: ' + ('the correction is in use (also after a planner '
+              'restart).' if TAG_APPLY else 'saved; used for the tag check above the hole '
+              '(KARIS_TAG_APPLY=1 also corrects the object poses).'))
+        return True
+
+    def nudge_above_joints(self, above, low, quat):
+        """Joints for the pose above the push start, in the same arm family as
+        the low start pose. IK for 'above' alone once chose a shoulder near its
+        limit (roll -129 deg), from where the straight descent stopped at 40 %.
+        Solve the low pose first, then 'above' seeded only from it. None = the
+        normal IK."""
+        try:
+            measured = self.measured_state(timeout=3.0)
+            client = self.service(GetPositionIK, '/compute_ik')
+            code, low_j = self.compute_ik(client, low, quat, measured)
+            if code != 1 or low_j is None:
+                return None
+            seed = JointState()
+            seed.header = measured.header
+            seed.name = list(measured.name)
+            seed.position = [float(low_j.get(n, v)) for n, v in
+                             zip(measured.name, measured.position)]
+            code, up_j = self._compute_ik_once(client, above, quat, seed, self.ik_timeout)
+            if code != 1 or up_j is None:
+                return None
+            return {j: float(up_j[j]) for j in self.joints}
+        except Exception as exc:  # fall back to the normal IK
+            print(f'NUDGE: seeded IK failed ({exc}); normal IK.')
+            return None
 
     def nudge(self, which=''):
         """KARIS_NUDGE_V1: look at the placed part; if it is not down in the slot,
@@ -3068,11 +3560,22 @@ class ObjectPlanner:
         if not self.near_named_pose(f'{self.arm}_arm', READY_POSE):
             raise RuntimeError(f'NUDGE: the arm must be at {READY_POSE} (free view).')
         dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
+        if which in ('', 'side') and not last.get('learned', True):
+            # Learn where the part went relative to where it was AIMED (the slot as
+            # remembered), not to the slot now: a tray pushed during a re-pick is not
+            # an error of the placement.
+            sh = self.nudge_tray_shift
+            self.place_learn(dx + sh[0], dy + sh[1], dz)
+            last['learned'] = True
+            with open(LAST_PLACE_FILE, 'w') as f:
+                json.dump(last, f)
         quat, goal = tuple(last['quat']), tuple(last['wrist'])
         # The pushes can drag the tray along a little.
         shift = self.nudge_tray_shift
-        goal = (goal[0] + shift[0], goal[1] + shift[1], goal[2])
-        print(f'NUDGE: the tray moved {shift[0]*1000:+.1f} / {shift[1]*1000:+.1f} mm '
+        # Also in height: the robot's pelvis bobs up and down by up to 1 cm.
+        goal = tuple(goal[i] + shift[i] for i in range(3))
+        print(f'NUDGE: the tray moved {shift[0]*1000:+.1f} / {shift[1]*1000:+.1f} / '
+              f'{shift[2]*1000:+.1f} mm '
               'since the placement; following it.')
         # The fingers point along the wrist's +X.
         fx, fy, _ = karis_inhand.rotate(quat, (1.0, 0.0, 0.0))
@@ -3087,14 +3590,30 @@ class ObjectPlanner:
         along, side = dx * fx + dy * fy, -dx * fy + dy * fx
         print(f'NUDGE: the part lies {along*1000:+.1f} mm along the fingers (+ = away), '
               f'{side*1000:+.1f} mm sideways (+ = left), {dz*1000:+.1f} mm above the slot.')
-        if dz < NUDGE_SEATED_Z_M and not which:
+        if which in ('', 'side') and (dz < NUDGE_SEATED_Z_M
+                                       or math.hypot(dx, dy) < NUDGE_SEATED_XY_M):
             print('NUDGE: the part is down in the slot; nothing to do.')
             return True
+        if which == 'side':
+            # The cycle only pushes sideways: pushes towards or away from the robot
+            # tip the part over (2026-12-14). Off along the fingers -> pick it again.
+            why = ''
+            if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
+                why = 'too far off'
+            elif abs(along) > NUDGE_SIDE_ALONG_MAX_M:
+                why = f'{along*1000:+.1f} mm along the fingers'
+            elif abs(side) < NUDGE_SIDE_MIN_M:
+                why = 'not down in the slot, but not off sideways'
+            if why:
+                print(f'NUDGE: REPICK ({why}); no push.')
+                return True
         if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
             raise RuntimeError(f'NUDGE: too far off (> {NUDGE_MAX_M*1000:.0f} mm); put it '
                                'back by hand.')
         if which == 'all':
             strokes = list(NUDGE_STROKES)
+        elif which == 'side':
+            strokes = ['left' if side < 0 else 'right']
         elif which:
             strokes = [which]
         elif abs(side) > 0.008:
@@ -3103,16 +3622,16 @@ class ObjectPlanner:
             strokes = ['pull' if along >= -0.001 else 'forward']
         print(f'NUDGE: {", ".join(strokes)}.')
 
-        def wrist_at(offset, up=0.0):
+        def wrist_at(offset, up=0.0, stroke=''):
             u, v = offset[0] / 1000.0, offset[1] / 1000.0
             return (goal[0] + u * fx - v * fy, goal[1] + u * fy + v * fx,
-                    goal[2] + NUDGE_Z_M + up)
+                    goal[2] + NUDGE_Z_M + NUDGE_STROKE_DZ.get(stroke, 0.0) + up)
 
         def start_of(stroke):
             _, end, way = NUDGE_STROKES[stroke]
             # How far the part must move this way (camera), then the gap.
             need = max(0.0, -(along * way[0] + side * way[1])) * 1000.0
-            back = NUDGE_GAP_MM + min(need, 12.0)
+            back = NUDGE_STROKE_GAP_MM.get(stroke, NUDGE_GAP_MM) + min(need, 12.0)
             return (end[0] - way[0] * back, end[1] - way[1] * back)
 
         def straight(label, xyz):
@@ -3138,7 +3657,9 @@ class ObjectPlanner:
                 else:
                     above = wrist_at(start, self.place_checkpoint_height)
                     transfer, _ = self.plan_joint_space_wrist_target(
-                        'nudge/above', above, quat)
+                        'nudge/above', above, quat,
+                        joint_target=self.nudge_above_joints(
+                            above, wrist_at(start, stroke=stroke), quat))
                     self.check_transfer_height('nudge/above', transfer, empty=True)
                     if not self.execute_named_trajectory(transfer, 'nudge/above'):
                         raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
@@ -3152,8 +3673,8 @@ class ObjectPlanner:
             if not (self.near_named_pose(group, 'nudge_' + stroke)
                     or self.run_named_step(group, 'nudge_' + stroke)):
                 raise RuntimeError('NUDGE: the fingers did not curl; type ready when clear.')
-            straight('nudge/descend', wrist_at(start))
-            straight('nudge/push', wrist_at(end))
+            straight('nudge/descend', wrist_at(start, stroke=stroke))
+            straight('nudge/push', wrist_at(end, stroke=stroke))
             straight('nudge/up', wrist_at(end, NUDGE_UP_M))
             done += 1
         if not done:
@@ -3165,7 +3686,8 @@ class ObjectPlanner:
             dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
             print(f'NUDGE RESULT: {dx*1000:+.1f} / {dy*1000:+.1f} mm from the slot, '
                   f'{dz*1000:+.1f} mm above: '
-                  + ('IN THE SLOT.' if dz < NUDGE_SEATED_Z_M else 'NOT in the slot.'))
+                  + ('IN THE SLOT.' if dz < NUDGE_SEATED_Z_M
+                     or math.hypot(dx, dy) < NUDGE_SEATED_XY_M else 'NOT in the slot.'))
         except RuntimeError as exc:
             print(exc)
         return True
@@ -3546,7 +4068,8 @@ class ObjectPlanner:
             jt.points.append(pt)
         return trajectory, duration
 
-    def check_transfer_height(self, label, trajectory, empty=False):
+    def check_transfer_height(self, label, trajectory, empty=False, wrist_floor=0.18,
+                              held_wrist_floor=None):
         """The table is not in the MoveIt scene: refuse a transfer that dips. The
         held part may not go lower than 4.5 cm above its release height, the
         wrist not lower than its ends (minus 2 cm), and the fingertips (0.20 m along
@@ -3576,8 +4099,9 @@ class ObjectPlanner:
             heights.append((o.position.z, tip, held))
         for k, what in ((0, 'wrist'), (1, 'fingertips'), (2, 'held part centre')):
             lowest = min(h[k] for h in heights)
-            limit = ((0.18, 0.10, -1.0)[k] if empty else
-                     min(heights[0][0], heights[-1][0]) - 0.02 if k == 0
+            limit = ((wrist_floor, 0.10, -1.0)[k] if empty else
+                     held_wrist_floor if k == 0 and held_wrist_floor is not None
+                     else min(heights[0][0], heights[-1][0]) - 0.02 if k == 0
                      else 0.02 if k == 1
                      else heights[-1][2] - self.place_checkpoint_height + 0.045)
             print(f'{label}: {what} lowest {lowest*1000:.0f} mm (start '
@@ -4598,7 +5122,7 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=-0.002,
+    parser.add_argument('--release-clearance', type=float, default=0.000,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
@@ -4860,9 +5384,13 @@ def main():
               'list -> place HOLE_ID -> review -> execute_place')
         print('After lift, enter HOLE_ID directly (or place HOLE_ID) to preview placement.')
         print('Bare OBJECT_ID plus execute still performs approach only.')
+        last_cmd, t_cmd = None, 0.0
         while True:
+            if last_cmd:
+                print(f'TIME {last_cmd}: {time.monotonic() - t_cmd:.1f} s')
             try:
                 command = input('\nkaris> ').strip()
+                last_cmd, t_cmd = command, time.monotonic()
             except EOFError:
                 print('Exiting without executing.')
                 break
@@ -4878,6 +5406,11 @@ def main():
             try:
                 if command in ('list', 'ls'):
                     client.list_objects()
+                elif command == 'atready':  # fast check for the cycle scripts
+                    rclpy.spin_once(client.node, timeout_sec=0.1)
+                    ok = client.near_named_pose(f'{client.arm}_arm', READY_POSE,
+                                                tolerance_rad=0.05)
+                    print('ATREADY ' + ('OK' if ok else 'NO'))
                 elif command == 'advise':
                     client.advise_reach()
                 elif command.startswith('pick '):
@@ -4897,6 +5430,10 @@ def main():
                 elif command == 'adopt_held':
                     client.adopt_held()
                     client.load_slot_memory()
+                elif command == 'ready_held':
+                    client.ready_held()
+                elif command == 'putdown':
+                    client.put_down()
                 elif command == 'release':
                     client.release_held()
                 elif command == 'release stay':  # open the hand, arm stays put
@@ -4921,9 +5458,25 @@ def main():
                     client.execute_show()
                 elif command == 'nudge' or command.startswith('nudge '):
                     which = command[len('nudge'):].strip()
-                    if which not in ('', 'all', *NUDGE_STROKES):
-                        raise RuntimeError('nudge [all | ' + ' | '.join(NUDGE_STROKES) + ']')
+                    if which not in ('', 'all', 'side', *NUDGE_STROKES):
+                        raise RuntimeError('nudge [all | side | ' + ' | '.join(NUDGE_STROKES) + ']')
                     client.nudge(which)
+                elif command == 'tagcalib':
+                    client.tag_calibrate()
+                elif command == 'tagsolve':  # re-solve the saved samples, no motion
+                    with open(karis_tag.SAMPLES_FILE) as f:
+                        d = json.load(f)
+                    client.tag_solve(*[[karis_tag.np.array(m) for m in d[k]]
+                                       for k in ('A', 'P', 'O')])
+                elif command == 'learnreset':
+                    place_learn_save((0.0, 0.0), 0)
+                    print('LEARN: placement correction reset.')
+                elif command == 'tagcheck':
+                    client.tag_wrist_error('check')
+                elif command == 'tagoff':
+                    client.cam_corr = None
+                    TAG_STATE['active'] = False
+                    print('TAG: correction off until the next tagcalib or restart.')
                 elif command == 'show_up':
                     client.show_up()
                 elif command == 'execute_show stay':

@@ -38,6 +38,9 @@ SOCKET = '/tmp/g1_xr_headless_moveit.sock'
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'
 LOOSE_POS_M = 0.010
 LOOSE_ROT_RAD = math.radians(3.0)
+LOOSE_JOINT_RAD = 0.05   # loose goal: accepted when every joint is this close and calm
+SETTLE_CALM_SPEED = 0.05  # rad/s: the arm counts as still below this
+SETTLE_CALM_S = 0.5        # still this long without reaching the band -> stop waiting
 
 
 def take_loose_goal_flag(max_age_s=15.0):
@@ -626,6 +629,7 @@ class HeadlessMoveItAction(Node):
             max_speed = float('nan')
             # G1_SETTLING_LAYER_DIAGNOSTICS_V1: observe command vs measured, no control change.
             last_settle_log = -1.0
+            calm_since = None
             while time.monotonic() - settling_at < 2.0:
                 if goal.is_cancel_requested:
                     _, actual, _ = state()
@@ -725,7 +729,37 @@ class HeadlessMoveItAction(Node):
                         if self.wrist_fk is not None
                         else 'Physical G1 goal confirmed from measured LowState; XR HOLD requested')
                     return result
+                # G1_FAST_SETTLE_V1: once the arm has been still for
+                # SETTLE_CALM_S, more waiting does not bring it into the band;
+                # go on (correction, or the loose acceptance below) at once.
+                if max_speed <= SETTLE_CALM_SPEED:
+                    if calm_since is None:
+                        calm_since = time.monotonic()
+                    elif time.monotonic() - calm_since >= SETTLE_CALM_S:
+                        break
+                else:
+                    calm_since = None
                 time.sleep(0.02)
+            # G1_LOOSE_NO_CORRECTION_V1: a loose goal never runs the wrist
+            # correction; it succeeds when every joint is within
+            # LOOSE_JOINT_RAD of the end and the arm is calm.
+            if loose:
+                if max_pos_error <= LOOSE_JOINT_RAD and max_speed <= speed_limit:
+                    self.get_logger().warn(
+                        f'LOOSE_GOAL_ACCEPTED: joint_max_error={max_pos_error:.4f}rad '
+                        f'({ARM_JOINT_NAMES[worst_joint]}) {wrist_description}')
+                    mark('settled', actual)
+                    note(settle_time_s=time.monotonic() - settling_at,
+                         settled_within_band=False, outcome='loose_success')
+                    held = self._hold_after_success(final_q, actual, seq, stage_record)
+                    self.get_logger().warn(f'SUCCESS_HOLD mode={held}')
+                    goal.succeed()
+                    result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
+                    result.error_string = 'Loose goal: arm within the joint band and calm; XR HOLD requested'
+                    return result
+                raise RuntimeError(
+                    f'Loose goal not achieved: joint_max_error={max_pos_error:.4f}rad '
+                    f'(limit {LOOSE_JOINT_RAD:.3f}) speed={max_speed:.4f}rad/s')
             # G1_STAGE_LOG_V1: state at the end of the 2 s window (band not met).
             mark('settled', actual)
             note(settled_within_band=False)
