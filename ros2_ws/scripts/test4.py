@@ -332,7 +332,9 @@ class PlannedPlacement:
 PLACE_HAND_XY = (0.0345, 0.0)
 # Hand at +11.5 deg: 2 mm too far left -> y 0.0022 to 0.0002.
 # 2026-12-14: nearly always 5 mm too far from the robot (user) -> x -0.023.
-PLACE_OFFSET_XY = (-0.0230, -0.0008)
+# 2026-12-15: twice 2 mm too far (far edge up in the slot, user) -> x -0.025.
+# 2026-12-15: then twice too close (edge, user) -> x -0.024.
+PLACE_OFFSET_XY = (-0.0240, -0.0008)
 # The part hung with its left end 3 mm too high (two placements, 2026-12-11): roll
 # the hand about its forward axis, pivoting on the part (+ = left side up). 0 = off.
 # 2026-12-11: with -3 deg still 2 mm; and the far long side 3-4 mm too high -> pitch.
@@ -369,9 +371,12 @@ SHOW_RETURN = False        # after a measurement, place straight from the show p
 # After the look: straight up this much, then turn directly to above the hole.
 SHOW_LIFT_M = 0.13
 SHOW_LIFT_MIN_M = 0.10     # less than this reachable -> back to the raised pose instead
-SHOW_RAISE_M = 0.10       # straight up from the lift pose before the turn
-SHOW_SETTLE_S = 1.0        # wait before measuring
-SHOW_MEASURE_S = 2.5       # measuring time
+# 2026-12-15: the pick lift already goes this much higher (one motion, no stop).
+PICK_LIFT_INCLUDES_SHOW_RAISE = False  # True made a 3.3 rad show turn that hit the tray (2026-12-15)
+PICK_EXTRA_LIFT_M = 0.20  # on top of lift_height (0.10): 30 cm in one straight lift
+SHOW_RAISE_M = 0.20       # straight up from the lift pose before the turn
+SHOW_SETTLE_S = 0.5        # wait before measuring
+SHOW_MEASURE_S = 1.5       # measuring time
 # Camera bias of the in-hand part position, palm-down hand frame (along the hand,
 # sideways), from 2026-12-10: measured (+215.9, +25.8) mm while the part really
 # sat at (+242.4, +26.6) (calibrated grip placed it 6 mm right at heading +25 deg).
@@ -381,7 +386,7 @@ SHOW_MEASURE_S = 2.5       # measuring time
 INHAND_BIAS_XY = (-0.0315, -0.0008)
 LOOSE_GOAL_FLAG = '/tmp/g1_loose_goal_once'  # read and removed by the action server
 # Arm motions that keep the precise wrist feedback; all others are loose.
-STRICT_GOAL_LABELS = ('show/turn', 'approach/descend', 'place/cartesian_lower',
+STRICT_GOAL_LABELS = ('approach/descend', 'place/cartesian_lower',
                       'nudge/descend', 'nudge/push')
 INHAND_MAX_SHIFT_M = 0.020  # larger differences to the calibrated grip: not used
 INHAND_GATE_M = 0.08      # part detections further than this from where the part
@@ -428,6 +433,7 @@ NUDGE_SEATED_Z_M = 0.006      # seated: 3-5 mm above the slot reading; on the ed
 # high). The slot leaves about 2 mm play, so a part within this of the slot centre
 # (along and sideways) is down in it whatever the height says.
 NUDGE_SEATED_XY_M = 0.0035
+NUDGE_SEATED_XY_MAX_DZ_M = 0.014  # seated parts read 8-14 mm high; above this it sits on the edge
 NUDGE_MAX_M = 0.040           # further off than this: not a nudge
 NUDGE_Z_M = 0.004             # push this far above the release height (tips touched the tray)
 NUDGE_UP_M = 0.06             # hand lowered from / raised to this above the release
@@ -461,6 +467,12 @@ NUDGE_STROKE_GAP_MM = {'forward': 30.0}
 # fingers; otherwise it says REPICK and the cycle picks the part up again.
 NUDGE_SIDE_MIN_M = 0.002
 NUDGE_SIDE_ALONG_MAX_M = 0.004
+# KARIS_NO_CAMERA_REPICK_V1 (2026-12-15): the camera after the release is off by up to
+# ~4 mm sideways and 4-9 mm in height on parts that sit perfectly (user), and once
+# picked a perfect part out of the slot again. Re-pick from the tray only when the part
+# is clearly far from the slot; otherwise leave it (push sideways first if it can).
+NUDGE_REPICK_XY_M = 0.012
+NUDGE_REPICK_DZ_M = 0.020
 # The bias above was measured in the near pose. The far pose (r12, 2026-12-10)
 # measured the part at nearly the same wrist-frame spot (x 219 / y 69 / z 29 mm vs
 # 216 / 60 / 28), so the error does not depend on the view: same bias.
@@ -537,6 +549,38 @@ PUTDOWN_MAX_GRASP_Z_M = 0.10   # table grasps are at wrist z ~0.05..0.07
 # PLACE_LEARN_MAX_AGE_S, or with 'learnreset'. KARIS_PLACE_LEARN=0 turns it off.
 PLACE_LEARN = os.environ.get('KARIS_PLACE_LEARN', '1').strip() != '0'
 PLACE_LEARN_FILE = '/tmp/g1_place_learn.json'
+# Exists -> the learned correction is used but not changed (camera bias after a move).
+PLACE_LEARN_FROZEN_FILE = '/tmp/g1_place_learn_frozen'
+
+# KARIS_RESULTS_LOG_V1: one JSON line per event, tagged with the cycle and attempt
+# that the cycle driver (logcycle.sh) writes to CYCLE_CONTEXT_FILE.
+EVENT_LOG = os.environ.get('KARIS_EVENT_LOG', '/workspace/karis_goal_logs/events.jsonl')
+CYCLE_CONTEXT_FILE = '/tmp/g1_cycle_context.json'
+
+
+def _event_json(v):
+    if hasattr(v, 'tolist'):
+        return v.tolist()
+    if hasattr(v, 'item'):
+        return v.item()
+    return str(v)
+
+
+def log_event(kind, **data):
+    try:
+        with open(CYCLE_CONTEXT_FILE) as f:
+            ctx = json.load(f)
+    except (OSError, ValueError):
+        ctx = {}
+    rec = {'t': time.time(), 'kind': kind, 'cycle': ctx.get('cycle'),
+           'attempt': ctx.get('attempt')}
+    rec.update(data)
+    try:
+        os.makedirs(os.path.dirname(EVENT_LOG), exist_ok=True)
+        with open(EVENT_LOG, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(rec, default=_event_json) + '\n')
+    except (OSError, TypeError, ValueError) as exc:
+        print(f'EVENT LOG: not written ({exc}).')
 PLACE_LEARN_GAIN = 0.5
 PLACE_LEARN_STEP_M = 0.008
 PLACE_LEARN_MAX_M = 0.025
@@ -605,7 +649,7 @@ TAG_CALIB_POSES = [
     ((0.22, -0.20, 0.19), 10.0, 0.0),
 ]
 # Wait before retrying an aborted hand motion (longer than the bridge's 2 s lease).
-HAND_RETRY_WAIT_S = 2.5
+HAND_RETRY_WAIT_S = 0.5
 
 
 def set_place_offset(x, y):
@@ -1454,6 +1498,8 @@ class ObjectPlanner:
         print(f'FOLLOW: by the legs the slot moved {d[0]*1000:+.1f} / {d[1]*1000:+.1f} / '
               f'{d[2]*1000:+.1f} mm (x fwd, y left, z up) relative to the pelvis since it '
               f'was read (feet agree within {disagree*1000:.1f} mm).')
+        log_event('follow_legs', moved_mm=[float(v)*1000 for v in d],
+                  feet_disagree_mm=disagree*1000)
         try:
             with open(TAG_LOG, 'a') as f:
                 f.write(json.dumps({'time': time.time(), 'where': 'follow_legs',
@@ -1533,6 +1579,7 @@ class ObjectPlanner:
         self.carry = None
         self.placement = None
         print('PUTDOWN COMPLETE: part released at the pick place.')
+        log_event('putdown', grasp_xyz=list(grasp))
         return self.retreat_and_ready()
 
     def load_slot_memory(self):
@@ -1822,6 +1869,12 @@ class ObjectPlanner:
             else:
                 print(f'Object RPY (pelvis): roll={rpy[0]:+.1f} pitch={rpy[1]:+.1f} '
                       f'yaw={rpy[2]:+.1f} deg')
+            if refresh_index == 0:
+                op, oq = obj.pose.position, obj.pose.orientation
+                log_event('pick_target', object_id=obj.object_id,
+                          xyz=[op.x, op.y, op.z], quat=[oq.x, oq.y, oq.z, oq.w],
+                          rpy_deg=list(rpy) if rpy is not None else None,
+                          confidence=float(getattr(obj, 'confidence', float('nan'))))
             if self.fixed_hand_yaw_deg is not None:
                 print(f'Hand yaw FIXED at {self.fixed_hand_yaw_deg:+.1f} deg '
                       '(--fixed-hand-yaw); object yaw not used.')
@@ -2266,6 +2319,14 @@ class ObjectPlanner:
         print('  IMPORTANT: Wrist TF is computed from joint feedback + model, '
               'not independent physical tracking.')
         print(f'EXECUTION ACCURACY CSV: {csv_path}')
+        log_event('pick_accuracy', object_xyz=list(executing_plan.xyz),
+                  desired=list(executing_plan.approach_xyz),
+                  desired_quat=list(executing_plan.wrist_quaternion),
+                  actual=list(xyz), actual_quat=list(quat),
+                  err_mm=[float(row['error_x_mm']), float(row['error_y_mm']),
+                          float(row['error_z_mm'])],
+                  err_3d_mm=float(row['error_3d_mm']),
+                  rot_err_deg=float(row['rotation_error_deg']))
         print(f'EXECUTION ERROR BULLSEYE SVG: {svg_path}')
         html_path=Path(csv_path).with_name(Path(csv_path).stem+'_3d.html')
         if html_path.exists():
@@ -2423,9 +2484,12 @@ class ObjectPlanner:
             # the table -> go straight up first; the turn is planned from there.
             print('SHOW: the arm pose set in RViz (palm toward the head camera), '
                   f'after a straight raise of {SHOW_RAISE_M*100:.0f} cm.')
-            raise_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
-            raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q,
-                                                   min_partial=0.04)
+            if PICK_LIFT_INCLUDES_SHOW_RAISE:
+                raise_p, raise_traj = start_p, None  # the pick lift went up already
+            else:
+                raise_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
+                raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q,
+                                                       min_partial=0.04)
             target = dict(SHOW_JOINTS[self.arm])
             msg = self.measured_state()
             now = dict(zip(msg.name, msg.position))
@@ -2433,7 +2497,7 @@ class ObjectPlanner:
             self.show_plan = {'traj': raise_traj, 'made_at': time.monotonic(),
                               'roll': 'rviz', 'start_p': start_p, 'start_q': start_q,
                               'raise_p': raise_p, 'turn_joints': target, 'travel': travel}
-            print(f'SHOW PLAN READY: raise {len(raise_traj.joint_trajectory.points)} points '
+            print(f'SHOW PLAN READY: raise {len(raise_traj.joint_trajectory.points) if raise_traj else 0} points '
                   f'straight up to z {raise_p[2]:+.3f}; then the turn (largest joint change '
                   f'about {travel:.2f} rad from here) is planned from the raised pose. '
                   'Type execute_show to raise, turn, measure and come back, or discard.')
@@ -2511,14 +2575,15 @@ class ObjectPlanner:
         if math.dist(now_p, plan['start_p']) > 0.02:
             raise RuntimeError('Wrist moved since the show plan; run show again.')
         traj = plan['traj']
-        self.validate_trajectory_start(traj, label='show/turn')
-        self.check_trajectory_waypoints(traj, label='show/turn')
+        if traj is not None:
+            self.validate_trajectory_start(traj, label='show/turn')
+            self.check_trajectory_waypoints(traj, label='show/turn')
         self.check_measurement_available()
         raised_joints = None
         if 'raise_p' in plan:
             print('SHOW PHYSICAL MOVEMENT AUTHORIZED by execute_show: raise -> turn -> '
                   'measure -> turn back -> lower')
-            if not self.execute_named_trajectory(traj, 'show/raise'):
+            if traj is not None and not self.execute_named_trajectory(traj, 'show/raise'):
                 self.carry.status = 'show_unknown'
                 print('SHOW STOPPED: the raise did not finish. Hand stays closed; '
                       'inspect the robot before any other motion.')
@@ -2650,6 +2715,7 @@ class ObjectPlanner:
         record.update({'time_utc': datetime.now(timezone.utc).isoformat(),
                        'object_id': self.carry.object_id,
                        'pickup_part_yaw_deg': self.carry.pickup_part_yaw_raw_deg})
+        log_event('inhand', **record)
         try:
             with open(INHAND_LOG, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(record) + '\n')
@@ -3008,6 +3074,14 @@ class ObjectPlanner:
                 print(f'PLACE: offset at hand heading {yaw_try:+.1f} deg: '
                       f'x {off[0]*1000:+.1f} mm, y {off[1]*1000:+.1f} mm (pelvis; learned '
                       f'{lrn[0]*1000:+.1f} / {lrn[1]*1000:+.1f} mm from {lrn_n}).')
+                log_event('place_plan', hole_id=hole_id, hole_xyz=list(hole_xyz),
+                          slot_target=list(slot_target), hand_heading_deg=yaw_try,
+                          offset_mm=[off[0]*1000, off[1]*1000],
+                          learned_mm=[lrn[0]*1000, lrn[1]*1000], learned_n=lrn_n,
+                          learn_frozen=os.path.exists(PLACE_LEARN_FROZEN_FILE),
+                          inhand_grip_err_deg=getattr(self.carry, 'inhand_grip_err_deg', None),
+                          slot_yaw_deg=locals().get('align_ref_yaw'),
+                          slot_heading_deg=locals().get('slot_heading'))
             rot = math.radians(yaw_try - pickup_yaw_deg)
             c, sn = math.cos(rot), math.sin(rot)
             dx, dy, dz = self.carry.wrist_to_object_offset
@@ -3307,6 +3381,19 @@ class ObjectPlanner:
             print(f'PLACE STOPPED before release: {exc}. Hand stays closed.')
             return False
         error = math.dist(reached_xyz, place.target_wrist_xyz)
+        try:
+            reached_q = self.fresh_wrist()[1]
+            rot_err = orientation_error_deg(reached_q, place.wrist_quaternion)
+        except RuntimeError:
+            reached_q, rot_err = None, None
+        log_event('place_accuracy', hole_id=place.hole_id, hole_xyz=list(place.hole_xyz),
+                  aimed_hole_xyz=list(place.aimed_hole_xyz or place.hole_xyz),
+                  desired=list(place.target_wrist_xyz),
+                  desired_quat=list(place.wrist_quaternion),
+                  actual=list(reached_xyz), actual_quat=reached_q,
+                  err_mm=[(reached_xyz[i] - place.target_wrist_xyz[i]) * 1000 for i in range(3)],
+                  err_3d_mm=error * 1000, rot_err_deg=rot_err,
+                  within_tolerance=error <= self.release_tolerance)
         if error > self.release_tolerance:
             dv = [(reached_xyz[i] - place.target_wrist_xyz[i]) * 1000 for i in range(3)]
             print(f'PLACE STOPPED: wrist is {error*1000:.1f} mm from requested '
@@ -3350,6 +3437,7 @@ class ObjectPlanner:
                     parts.append(xyz)
         if len(parts) < 3:
             raise RuntimeError(f'NUDGE: part seen {len(parts)} of 6 times; not enough.')
+        self.nudge_hole_seen = len(holes) >= 3
         if len(holes) < 3:
             print('NUDGE: slot hidden; using its position from the placement.')
             holes = [tuple(old_hole)]
@@ -3363,6 +3451,10 @@ class ObjectPlanner:
     def place_learn(self, dx, dy, dz):
         """KARIS_PLACE_LEARN_V1: move the next placements by -gain * (part - slot)."""
         if not PLACE_LEARN:
+            return
+        if os.path.exists(PLACE_LEARN_FROZEN_FILE):
+            print(f'LEARN: frozen ({PLACE_LEARN_FROZEN_FILE}); measured {dx*1000:+.1f} / '
+                  f'{dy*1000:+.1f} mm, correction unchanged.')
             return
         (lx, ly), n = place_learn_load()
         err = math.hypot(dx, dy)
@@ -3590,22 +3682,34 @@ class ObjectPlanner:
         along, side = dx * fx + dy * fy, -dx * fy + dy * fx
         print(f'NUDGE: the part lies {along*1000:+.1f} mm along the fingers (+ = away), '
               f'{side*1000:+.1f} mm sideways (+ = left), {dz*1000:+.1f} mm above the slot.')
+        seated_cam = (dz < NUDGE_SEATED_Z_M or (math.hypot(dx, dy) < NUDGE_SEATED_XY_M
+                      and dz < NUDGE_SEATED_XY_MAX_DZ_M and abs(side) < NUDGE_SIDE_MIN_M))
+        log_event('place_check', mode=which, dx_mm=dx*1000, dy_mm=dy*1000, dz_mm=dz*1000,
+                  along_mm=along*1000, side_mm=side*1000, seated=seated_cam,
+                  tray_shift_mm=[v * 1000 for v in shift],
+                  hole_seen=getattr(self, 'nudge_hole_seen', None))
         if which in ('', 'side') and (dz < NUDGE_SEATED_Z_M
-                                       or math.hypot(dx, dy) < NUDGE_SEATED_XY_M):
+                                       or (math.hypot(dx, dy) < NUDGE_SEATED_XY_M and dz < NUDGE_SEATED_XY_MAX_DZ_M
+                         and abs(side) < NUDGE_SIDE_MIN_M)):
             print('NUDGE: the part is down in the slot; nothing to do.')
             return True
+        far = math.hypot(dx, dy) > NUDGE_REPICK_XY_M or dz > NUDGE_REPICK_DZ_M
         if which == 'side':
             # The cycle only pushes sideways: pushes towards or away from the robot
-            # tip the part over (2026-12-14). Off along the fingers -> pick it again.
+            # tip the part over (2026-12-14). Far off -> pick it again; else leave it.
+            if far:
+                why = f'far from the slot ({math.hypot(dx, dy)*1000:.1f} mm, {dz*1000:+.1f} mm high)'
+                print(f'NUDGE: REPICK ({why}); no push.')
+                log_event('nudge_decision', decision='repick', reason=why)
+                return True
             why = ''
-            if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
-                why = 'too far off'
-            elif abs(along) > NUDGE_SIDE_ALONG_MAX_M:
+            if abs(along) > NUDGE_SIDE_ALONG_MAX_M:
                 why = f'{along*1000:+.1f} mm along the fingers'
             elif abs(side) < NUDGE_SIDE_MIN_M:
-                why = 'not down in the slot, but not off sideways'
+                why = 'not off sideways'
             if why:
-                print(f'NUDGE: REPICK ({why}); no push.')
+                print(f'NUDGE: LEAVE IT (close to the slot, {why}); no push.')
+                log_event('nudge_decision', decision='leave', reason=why)
                 return True
         if math.hypot(dx, dy) > NUDGE_MAX_M or dz > 0.035:
             raise RuntimeError(f'NUDGE: too far off (> {NUDGE_MAX_M*1000:.0f} mm); put it '
@@ -3655,13 +3759,48 @@ class ObjectPlanner:
                 if done:
                     straight('nudge/over', wrist_at(start, NUDGE_UP_M))
                 else:
-                    above = wrist_at(start, self.place_checkpoint_height)
-                    transfer, _ = self.plan_joint_space_wrist_target(
-                        'nudge/above', above, quat,
-                        joint_target=self.nudge_above_joints(
-                            above, wrist_at(start, stroke=stroke), quat))
-                    self.check_transfer_height('nudge/above', transfer, empty=True)
-                    if not self.execute_named_trajectory(transfer, 'nudge/above'):
+                    # KARIS_NUDGE_ABOVE_LOWER_V1: the pose above the push start can be out
+                    # of reach at the checkpoint height (no IK, 2026-12-15); try lower.
+                    transfer, last_exc = None, None
+                    for h in (self.place_checkpoint_height, 0.06, 0.04):
+                        above = wrist_at(start, h)
+                        try:
+                            transfer, _ = self.plan_joint_space_wrist_target(
+                                'nudge/above', above, quat,
+                                joint_target=self.nudge_above_joints(
+                                    above, wrist_at(start, stroke=stroke), quat))
+                            self.check_transfer_height('nudge/above', transfer, empty=True)
+                            break
+                        except PlanningFailed as exc:
+                            # a plan refused by the height check must never be executed
+                            transfer, last_exc = None, exc
+                            print(f'NUDGE: no usable path above the start at {h*100:.0f} cm '
+                                  f'({exc}); lower.')
+                    label = 'nudge/above'
+                    if transfer is None:
+                        # KARIS_NUDGE_OVER_TRAY_V1: no joint move that stays high -> go
+                        # straight across ABOVE the tray at the current (raised) height,
+                        # then the descent below goes straight down (2026-12-15: a dipping
+                        # joint move hit the tray).
+                        # From high to lower: 31 cm (the raised hand) reached only 40 %
+                        # of the way (2026-12-15), so also 10 and 6 cm above the start.
+                        here_now, _ = self.fresh_wrist()
+                        top = wrist_at(start)
+                        for z in (max(here_now[2], top[2] + NUDGE_UP_M), top[2] + 0.10,
+                                  top[2] + NUDGE_UP_M):
+                            over = (top[0], top[1], z)
+                            print(f'NUDGE: straight across above the tray to z {z*100:.0f} cm.')
+                            try:
+                                transfer, _ = self.plan_cartesian_to('nudge/over_tray', over, quat)
+                                self.check_transfer_height('nudge/over_tray', transfer, empty=True)
+                                label = 'nudge/over_tray'
+                                break
+                            except PlanningFailed as exc:
+                                transfer = None
+                                print(f'NUDGE: no straight path at that height ({exc}).')
+                        if transfer is None:
+                            raise last_exc
+                    if not self.execute_named_trajectory(transfer, label):
                         raise RuntimeError('NUDGE: the transfer failed; inspect the robot.')
             except PlanningFailed as exc:  # nothing moved
                 print(f'NUDGE: {stroke} skipped, out of reach ({exc}).')
@@ -3678,16 +3817,36 @@ class ObjectPlanner:
             straight('nudge/up', wrist_at(end, NUDGE_UP_M))
             done += 1
         if not done:
-            raise RuntimeError('NUDGE: no push was possible. Type ready.')
+            # Nothing touched the part: back to READY; re-pick only when far off.
+            print('NUDGE: no push was possible; back to READY.')
+            if not self.retreat_and_ready():
+                raise RuntimeError('NUDGE: no push was possible. Type ready.')
+            if far:
+                print('NUDGE: REPICK (no push possible, far from the slot).')
+                log_event('nudge_decision', decision='repick', reason='no push possible')
+            else:
+                print('NUDGE: LEAVE IT (no push possible, close to the slot).')
+                log_event('nudge_decision', decision='leave', reason='no push possible')
+            return True
         print('NUDGE COMPLETE.')
         if not self.retreat_and_ready():
             return False
         try:
             dx, dy, dz = self.nudge_error(last['hole_id'], last['hole'])
+            side = -dx * fy + dy * fx
+            log_event('nudge_result', dx_mm=dx*1000, dy_mm=dy*1000, dz_mm=dz*1000,
+                      side_mm=side*1000, strokes=done,
+                      seated=bool(dz < NUDGE_SEATED_Z_M or (math.hypot(dx, dy) < NUDGE_SEATED_XY_M
+                                  and dz < NUDGE_SEATED_XY_MAX_DZ_M
+                                  and abs(side) < NUDGE_SIDE_MIN_M)))
+            seated = (dz < NUDGE_SEATED_Z_M
+                      or (math.hypot(dx, dy) < NUDGE_SEATED_XY_M and dz < NUDGE_SEATED_XY_MAX_DZ_M
+                          and abs(side) < NUDGE_SIDE_MIN_M))
+            far = math.hypot(dx, dy) > NUDGE_REPICK_XY_M or dz > NUDGE_REPICK_DZ_M
             print(f'NUDGE RESULT: {dx*1000:+.1f} / {dy*1000:+.1f} mm from the slot, '
                   f'{dz*1000:+.1f} mm above: '
-                  + ('IN THE SLOT.' if dz < NUDGE_SEATED_Z_M
-                     or math.hypot(dx, dy) < NUDGE_SEATED_XY_M else 'NOT in the slot.'))
+                  + ('IN THE SLOT.' if seated else 'NOT in the slot.' if far
+                     else 'close to the slot: LEAVE IT.'))
         except RuntimeError as exc:
             print(exc)
         return True
@@ -3776,7 +3935,7 @@ class ObjectPlanner:
             code, joint_target = self.compute_ik(
                 ik_client, target_xyz, locked_quat, measured)
             if code != 1 or joint_target is None:
-                raise RuntimeError(f'{label}: target wrist pose has no collision-'
+                raise PlanningFailed(f'{label}: target wrist pose has no collision-'
                                    f'checked IK solution (code={code}); no motion requested.')
         elif set(joint_target) != set(self.joints):
             raise RuntimeError(f'{label}: joint target must give exactly {self.joints}')
@@ -4099,7 +4258,12 @@ class ObjectPlanner:
             heights.append((o.position.z, tip, held))
         for k, what in ((0, 'wrist'), (1, 'fingertips'), (2, 'held part centre')):
             lowest = min(h[k] for h in heights)
-            limit = ((wrist_floor, 0.10, -1.0)[k] if empty else
+            # KARIS_NUDGE_HEIGHT_V1: an empty hand that ENDS low (the nudge start) may go
+            # as low as its ends minus 2 cm; a 99 mm fingertip low point on the way to a
+            # low push start was refused (2026-12-15). Never below z = +2 cm.
+            limit = (max(0.02, min((wrist_floor, 0.10)[k],
+                                   min(heights[0][k], heights[-1][k]) - 0.02))
+                     if empty and k < 2 else -1.0 if empty else
                      held_wrist_floor if k == 0 and held_wrist_floor is not None
                      else min(heights[0][0], heights[-1][0]) - 0.02 if k == 0
                      else 0.02 if k == 1
@@ -4107,8 +4271,8 @@ class ObjectPlanner:
             print(f'{label}: {what} lowest {lowest*1000:.0f} mm (start '
                   f'{heights[0][k]*1000:.0f}, end {heights[-1][k]*1000:.0f}).')
             if lowest < limit:
-                raise RuntimeError(f'{label}: {what} would dip to {lowest*1000:.0f} mm on the '
-                                   'way (table risk); not used.')
+                raise PlanningFailed(f'{label}: {what} would dip to {lowest*1000:.0f} mm on the '
+                                     'way (table risk); not used.')
 
     def check_joint_lowering_path(self, label, trajectory, target_xyz, locked_quat):
         """FK every waypoint: on the line from the start to the release pose
@@ -4276,16 +4440,19 @@ class ObjectPlanner:
         request.link_name = f'{self.arm}_wrist_yaw_link'
         request.max_step = 0.01  # 10-mm Cartesian interpolator step.
         request.jump_threshold = float(jump_threshold)
-        request.avoid_collisions = True
+        # 'unstick/': the hand touches the table, so the start state is in collision.
+        request.avoid_collisions = not label.startswith('unstick/')
         request.max_velocity_scaling_factor = self.cartesian_velocity_scaling
         request.max_acceleration_scaling_factor = self.cartesian_acceleration_scaling
+        if label.startswith('unstick/'):
+            request.max_velocity_scaling_factor *= 0.3
         if label.startswith(('nudge/descend', 'nudge/push', 'nudge/up', 'nudge/over')):  # at the tray, hand around the part: slow
             request.max_velocity_scaling_factor *= 0.5
             request.max_acceleration_scaling_factor *= 0.5
         if label.startswith('nudge/push'):  # at 0.5 it knocked the part over
             request.max_velocity_scaling_factor *= 0.4
             request.max_acceleration_scaling_factor *= 0.4
-        if label.startswith('show/'):  # free space: full speed
+        if label.startswith(('show/', 'ready/retreat', 'nudge/raise')):  # free space or empty hand: full speed
             request.max_velocity_scaling_factor = 1.0
             request.max_acceleration_scaling_factor = 1.0
         goal = Pose()
@@ -4610,7 +4777,7 @@ class ObjectPlanner:
 
     def lift_with_fallbacks(self, grasp_wrist, grasp_quat, preferred_quat=None):
         """Lift the full lift_height. Only PLANNING failures fall through."""
-        dz = self.lift_height
+        dz = self.lift_height + (PICK_EXTRA_LIFT_M if PICK_LIFT_INCLUDES_SHOW_RAISE else 0.0)
         target = (grasp_wrist[0], grasp_wrist[1], grasp_wrist[2] + dz)
         self.lift_base_quat = grasp_quat
         print(f'PICK: lifting grasped wrist vertically +{dz:.3f} m')
@@ -4790,7 +4957,7 @@ class ObjectPlanner:
         goal.request.group_name = group
         goal.request.num_planning_attempts = 5
         goal.request.allowed_planning_time = 15.0
-        goal.request.max_velocity_scaling_factor = 1.0  # named poses: free space
+        goal.request.max_velocity_scaling_factor = getattr(self, 'named_velocity', 1.0)  # named poses: free space
         goal.request.max_acceleration_scaling_factor = 1.0
         goal.request.start_state.is_diff = True
         c = Constraints()
@@ -5076,14 +5243,14 @@ def main():
                         help='Maximum seconds between planning and execution')
     parser.add_argument('--max-start-error', type=float, default=0.06,
                         help='Maximum measured/planned starting joint mismatch (rad)')
-    parser.add_argument('--velocity-scaling', type=float, default=0.50,
+    parser.add_argument('--velocity-scaling', type=float, default=0.80,
                         help='MoveIt planning velocity scaling (0 < value <= 1; default 1.00)')
-    parser.add_argument('--acceleration-scaling', type=float, default=0.50,
+    parser.add_argument('--acceleration-scaling', type=float, default=0.90,
                         help='MoveIt planning acceleration scaling (0 < value <= 1; default 1.00)')
-    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.30,
+    parser.add_argument('--cartesian-velocity-scaling', type=float, default=0.45,
                         help='Independent Cartesian lift/staged descent velocity scaling '
                              '(default 0.60, not clamped by --velocity-scaling)')
-    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.28,
+    parser.add_argument('--cartesian-acceleration-scaling', type=float, default=0.40,
                         help='Independent Cartesian lift/staged descent acceleration scaling '
                              '(default 0.56, not clamped by --acceleration-scaling)')
     parser.add_argument('--place-strategy', choices=('direct', 'staged'), default=None,
@@ -5122,7 +5289,8 @@ def main():
                         help='Deprecated and ignored: hole positions are read live from KARIS.')
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
-    parser.add_argument('--release-clearance', type=float, default=0.000,
+    # 2026-12-15: released a little high twice (user) -> 2 mm lower; then 2 mm more.
+    parser.add_argument('--release-clearance', type=float, default=-0.004,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
@@ -5388,6 +5556,7 @@ def main():
         while True:
             if last_cmd:
                 print(f'TIME {last_cmd}: {time.monotonic() - t_cmd:.1f} s')
+                log_event('cmd', cmd=last_cmd, dt_s=time.monotonic() - t_cmd)
             try:
                 command = input('\nkaris> ').strip()
                 last_cmd, t_cmd = command, time.monotonic()
@@ -5438,6 +5607,18 @@ def main():
                     client.release_held()
                 elif command == 'release stay':  # open the hand, arm stays put
                     client.release_held(stay=True)
+                elif command == 'retreat':  # empty hand: straight up 8 cm, then READY
+                    client.retreat_and_ready()
+                elif command == 'unstick':  # hand on the table: 6 cm straight up, slow, no collision check
+                    try:
+                        wrist, quat = client.fresh_wrist()
+                        traj, _ = client.plan_cartesian_to(
+                            'unstick/up', (wrist[0], wrist[1], wrist[2] + 0.06), quat,
+                            min_partial=0.02)
+                        print('UNSTICK ' + ('COMPLETE' if client.execute_named_trajectory(
+                            traj, 'unstick/up') else 'FAILED') + '; type ready slow next.')
+                    except RuntimeError as exc:
+                        print(f'UNSTICK FAILED: {exc}')
                 elif command.startswith('place '):
                     tokens = command[len('place '):].split()
                     if len(tokens) == 1:
@@ -5492,6 +5673,12 @@ def main():
                         print('ARM CLEAR COMPLETE.')
                 elif command == 'ready':
                     client.go_ready(via=True, both_arms=True)
+                elif command == 'ready slow':  # 30 % speed, e.g. after a collision
+                    client.named_velocity = 0.3
+                    try:
+                        client.go_ready(via=True, both_arms=True)
+                    finally:
+                        client.named_velocity = 1.0
                 elif command.startswith('kit '):
                     print('The old one-command full kit sequence is disabled. '
                           'Use pick OBJECT_ID, execute_pick, place HOLE_ID, execute_place.')
