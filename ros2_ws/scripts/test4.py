@@ -375,6 +375,13 @@ SHOW_LIFT_MIN_M = 0.10     # less than this reachable -> back to the raised pose
 PICK_LIFT_INCLUDES_SHOW_RAISE = False  # True made a 3.3 rad show turn that hit the tray (2026-12-15)
 PICK_EXTRA_LIFT_M = 0.20  # on top of lift_height (0.10): 30 cm in one straight lift
 SHOW_RAISE_M = 0.20       # straight up from the lift pose before the turn
+# 2026-12-16: a raise accepted at 8 of 20 cm let the 3 rad turn hit the table. The turn
+# now needs at least this much straight raise; otherwise no show (the part is put back).
+SHOW_RAISE_MIN_M = 0.15
+# 2026-12-16 (user): the lift right after the grasp goes 5 cm higher (10 -> 15 cm), so the
+# show raise and turn start higher above the table. Only the pick lift; --lift-height
+# keeps its other uses.
+PICK_LIFT_EXTRA_M = 0.05
 SHOW_SETTLE_S = 0.5        # wait before measuring
 SHOW_MEASURE_S = 1.5       # measuring time
 # Camera bias of the in-hand part position, palm-down hand frame (along the hand,
@@ -2489,7 +2496,7 @@ class ObjectPlanner:
             else:
                 raise_p = (start_p[0], start_p[1], start_p[2] + SHOW_RAISE_M)
                 raise_traj, _ = self.plan_cartesian_to('show/raise', raise_p, start_q,
-                                                       min_partial=0.04)
+                                                       min_partial=SHOW_RAISE_MIN_M)
             target = dict(SHOW_JOINTS[self.arm])
             msg = self.measured_state()
             now = dict(zip(msg.name, msg.position))
@@ -4777,7 +4784,7 @@ class ObjectPlanner:
 
     def lift_with_fallbacks(self, grasp_wrist, grasp_quat, preferred_quat=None):
         """Lift the full lift_height. Only PLANNING failures fall through."""
-        dz = self.lift_height + (PICK_EXTRA_LIFT_M if PICK_LIFT_INCLUDES_SHOW_RAISE else 0.0)
+        dz = self.lift_height + PICK_LIFT_EXTRA_M + (PICK_EXTRA_LIFT_M if PICK_LIFT_INCLUDES_SHOW_RAISE else 0.0)
         target = (grasp_wrist[0], grasp_wrist[1], grasp_wrist[2] + dz)
         self.lift_base_quat = grasp_quat
         print(f'PICK: lifting grasped wrist vertically +{dz:.3f} m')
@@ -5290,7 +5297,8 @@ def main():
     parser.add_argument('--lift-height', type=float, default=0.10,
                         help='Vertical Cartesian lift after grasp (m, default 0.10); also used as minimum travel clearance in staged placement.')
     # 2026-12-15: released a little high twice (user) -> 2 mm lower; then 2 mm more.
-    parser.add_argument('--release-clearance', type=float, default=-0.004,
+    # 2026-12-16: released too high three times in a row (user) -> -6 mm, limit -8 mm.
+    parser.add_argument('--release-clearance', type=float, default=-0.005,
                         help='Estimated held-object CENTER height above hole center on release '
                              '(m, default 0.003; 0.01 released ~5 mm and 0.006 ~3 mm too high on '
                              '2026-12-10). '
@@ -5421,8 +5429,8 @@ def main():
         parser.error('--max-step-attempts must be between 1 and 10')
     if not math.isfinite(args.lift_height) or not 0.05 <= args.lift_height <= 0.40:
         parser.error('--lift-height must be in [0.05,0.40] metres')
-    if not math.isfinite(args.release_clearance) or not -0.005 <= args.release_clearance <= 0.15:
-        parser.error('--release-clearance must be in [-0.005,0.15] metres')
+    if not math.isfinite(args.release_clearance) or not -0.008 <= args.release_clearance <= 0.15:
+        parser.error('--release-clearance must be in [-0.008,0.15] metres')
     if not math.isfinite(args.yaw_period) or not 10.0 <= args.yaw_period <= 360.0:
         parser.error('--yaw-period must be in [10,360] degrees')
     if not math.isfinite(args.yaw_reference):
