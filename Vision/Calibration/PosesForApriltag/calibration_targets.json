@@ -1,0 +1,128 @@
+{
+    "frame_id": "pelvis",
+    "link": "right_wrist_yaw_link",
+    "description": "15 right-arm calibration poses. Rotations relative to pelvis axes. AprilTag visibility and new poses must be validated.",
+
+    "right": [
+        {
+            "id": "1",
+            "label": "center",
+            "category": "position",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.707106781, 0.0, 0.0, 0.707106781],
+            "executed_before": true
+        },
+        {
+            "id": "2",
+            "label": "far",
+            "category": "position",
+            "xyz": [0.3259, -0.1122, 0.1082],
+            "quat_xyzw": [-0.707106781, 0.0, 0.0, 0.707106781],
+            "executed_before": true
+        },
+        {
+            "id": "3",
+            "label": "inner",
+            "category": "position",
+            "xyz": [0.1366, 0.0151, 0.0744],
+            "quat_xyzw": [-0.707106781, 0.0, 0.0, 0.707106781],
+            "executed_before": true
+        },
+        {
+            "id": "4",
+            "label": "outer",
+            "category": "position",
+            "xyz": [0.1067, -0.2913, 0.0328],
+            "quat_xyzw": [-0.707106781, 0.0, 0.0, 0.707106781],
+            "executed_before": true
+        },
+        {
+            "id": "5",
+            "label": "high",
+            "category": "position",
+            "xyz": [0.2457, 0.0132, 0.1099],
+            "quat_xyzw": [-0.707106781, 0.0, 0.0, 0.707106781],
+            "executed_before": true
+        },
+        {
+            "id": "6",
+            "label": "pelvis X +15 deg",
+            "category": "orientation",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.608761429, 0.0, 0.0, 0.793353340],
+            "executed_before": false
+        },
+        {
+            "id": "7",
+            "label": "pelvis X -15 deg",
+            "category": "orientation",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.793353340, 0.0, 0.0, 0.608761429],
+            "executed_before": false
+        },
+        {
+            "id": "8",
+            "label": "pelvis Y +15 deg",
+            "category": "orientation",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.701057385, 0.092295956, 0.092295956, 0.701057385],
+            "executed_before": false
+        },
+        {
+            "id": "9",
+            "label": "pelvis Y -15 deg",
+            "category": "orientation",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.701057385, -0.092295956, -0.092295956, 0.701057385],
+            "executed_before": false
+        },
+        {
+            "id": "10",
+            "label": "pelvis Z +20 deg",
+            "category": "orientation",
+            "xyz": [0.2188, -0.1709, 0.0688],
+            "quat_xyzw": [-0.696364240, -0.122787804, 0.122787804, 0.696364240],
+            "executed_before": false
+        },
+        {
+            "id": "11",
+            "label": "position and pelvis Y +12 deg",
+            "category": "combined",
+            "xyz": [0.2388, -0.1709, 0.0688],
+            "quat_xyzw": [-0.703233176, 0.073912785, 0.073912785, 0.703233176],
+            "executed_before": false
+        },
+        {
+            "id": "12",
+            "label": "position and pelvis Z -15 deg",
+            "category": "combined",
+            "xyz": [0.3259, -0.1122, 0.1082],
+            "quat_xyzw": [-0.701057385, 0.092295956, -0.092295956, 0.701057385],
+            "executed_before": false
+        },
+        {
+            "id": "13",
+            "label": "position and pelvis X +12 deg",
+            "category": "combined",
+            "xyz": [0.1366, 0.0151, 0.0744],
+            "quat_xyzw": [-0.629320391, 0.0, 0.0, 0.777145961],
+            "executed_before": false
+        },
+        {
+            "id": "14",
+            "label": "position and pelvis Y -12 deg",
+            "category": "combined",
+            "xyz": [0.1067, -0.2913, 0.0328],
+            "quat_xyzw": [-0.703233176, -0.073912785, -0.073912785, 0.703233176],
+            "executed_before": false
+        },
+        {
+            "id": "15",
+            "label": "position and pelvis Z +15 deg",
+            "category": "combined",
+            "xyz": [0.2457, 0.0132, 0.1099],
+            "quat_xyzw": [-0.701057385, -0.092295956, 0.092295956, 0.701057385],
+            "executed_before": false
+        }
+    ]
+}
