@@ -3,7 +3,7 @@
   ros__parameters:
     image_transport: compressed
     family: Standard41h12
-    size: 0.0423
+    size: 0.0235
     max_hamming: 0
     qos_profile: sensor_data
 
